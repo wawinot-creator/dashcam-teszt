@@ -250,11 +250,13 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     }
 
     /** A videóra írt szöveg: (dátum+idő, sebesség). A GL-szálról hívódik. */
-    private fun overlayText(): Pair<String, String> {
+    private fun overlayText(): Pair<String, String> = overlayFmt.format(Date()) to speedText()
+
+    /** Sebesség szövegként (pl. "87 km/h"); "-- km/h", ha nincs friss GPS-adat. */
+    fun speedText(): String {
         val fresh = SystemClock.elapsedRealtime() - fixAtMs < 3000
         val v = speedKmh
-        val speed = if (fresh && v >= 0) "$v km/h" else "-- km/h"
-        return overlayFmt.format(Date()) to speed
+        return if (fresh && v >= 0) "$v km/h" else "-- km/h"
     }
 
     private fun isPlugged(): Boolean {
@@ -326,7 +328,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
             enc.finish()
         }
         releaseWakeLock()
-        stopGps()
+        if (previewSurface == null) stopGps()
     }
 
     /** Beállítás-változás után: újraindítja a felvételt az új értékekkel. */
@@ -342,6 +344,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     /** Előnézet a képernyőn (null = nincs). Csak a főszálról hívható. */
     fun setPreview(s: Surface?) {
         previewSurface = s
+        if (s != null) startGps() else if (encoder == null) stopGps()
         val e = recSurface
         val camCtl = cam ?: return
         camHandler.post { camCtl.set(e, s) }

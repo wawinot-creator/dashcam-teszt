@@ -30,6 +30,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 
 /** A képernyő: előnézet a telefon beállításához, állapot, gombok, beállítások. */
@@ -44,6 +47,16 @@ class DashActivity : Activity() {
     private var previewFor: RecorderService? = null
     private var previewSize: android.util.Size? = null
     private var keepOn = false
+    private lateinit var ovTime: TextView
+    private lateinit var ovSpeed: TextView
+    private val ovFmt = SimpleDateFormat("yy.MM.dd. HH:mm:ss", Locale.US)
+    private val ovTick = object : Runnable {
+        override fun run() {
+            ovTime.text = ovFmt.format(Date())
+            ovSpeed.text = Dash.service?.speedText() ?: "-- km/h"
+            main.postDelayed(this, 250)
+        }
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -107,11 +120,13 @@ class DashActivity : Activity() {
         super.onResume()
         resumed = true
         main.post(tick)
+        main.post(ovTick)
     }
 
     override fun onPause() {
         resumed = false
         main.removeCallbacks(tick)
+        main.removeCallbacks(ovTick)
         syncPreview()
         super.onPause()
     }
@@ -131,8 +146,23 @@ class DashActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
         val frame = FrameLayout(this)
+        // Az előnézet és fölötte (a kép tetején) ugyanaz a felirat, mint a videón.
+        val inner = FrameLayout(this)
         texture = AspectTextureView(this)
-        frame.addView(texture, FrameLayout.LayoutParams(
+        inner.addView(texture, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun label(gravity: Int) = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            inner.addView(this, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or gravity))
+        }
+        ovTime = label(Gravity.START)
+        ovSpeed = label(Gravity.END)
+        frame.addView(inner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         root.addView(frame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.5f))
 
