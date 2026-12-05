@@ -16,7 +16,7 @@ class Encoder(
     private val ctx: Context,
     mime: String, w: Int, h: Int, fps: Int, bitrate: Int,
     private val segmentUs: Long,
-    private val rotation: Int,
+    private var rotation: Int,
     private val listener: Listener,
 ) {
     interface Listener {
@@ -49,6 +49,11 @@ class Encoder(
             try { codec.release() } catch (_: Throwable) {}
             throw e
         }
+    }
+
+    /** A videó forgatási jelzése (csak indítás előtt). */
+    fun setRotation(deg: Int) {
+        rotation = deg
     }
 
     fun start() {

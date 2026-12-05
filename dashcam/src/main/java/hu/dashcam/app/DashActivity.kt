@@ -2,6 +2,7 @@ package hu.dashcam.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -41,6 +43,7 @@ class DashActivity : Activity() {
     private var resumed = false
     private var previewFor: RecorderService? = null
     private var previewSize: android.util.Size? = null
+    private var keepOn = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -52,10 +55,18 @@ class DashActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        // Zárolt képernyő fölött is megjelenik, és bekapcsolja a képernyőt.
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
         applyOrientation()
         buildUi()
+        handleWake(intent)
 
-        val need = mutableListOf(Manifest.permission.CAMERA)
+        val need = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
         if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
         val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) startDash() else requestPermissions(missing.toTypedArray(), 1)
@@ -64,12 +75,22 @@ class DashActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleWake(intent)
         if (hasCamera()) startDash()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (hasCamera()) startDash()
+    }
+
+    /** Töltésre ébresztés: a sima (elhúzós) zárolást feloldja. */
+    private fun handleWake(i: Intent?) {
+        if (i?.getBooleanExtra("wake", false) != true) return
+        i.removeExtra("wake")
+        try {
+            getSystemService(KeyguardManager::class.java).requestDismissKeyguard(this, null)
+        } catch (_: Throwable) {}
     }
 
     private fun hasCamera() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -140,7 +161,7 @@ class DashActivity : Activity() {
         col.addView(settingsBox)
         buildSettings()
         btn("Akkumulátor-optimalizálás kikapcsolása") { askBatteryExemption() }
-        btn("Indulás bekapcsoláskor: engedély") { askOverlay() }
+        btn("Indulás és ébresztés: engedély") { askOverlay() }
         btn("Kilépés (a dashcam leáll)") {
             send(RecorderService.ACTION_QUIT)
             finishAndRemoveTask()
@@ -214,13 +235,23 @@ class DashActivity : Activity() {
 
     private fun refresh() {
         val svc = Dash.service
+        // Felvétel közben a képernyő ébren marad; utána a rendszer időkorlátja érvényes.
+        val rec = svc?.isRecording == true
+        if (rec != keepOn) {
+            keepOn = rec
+            if (rec) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val overlay = Settings.canDrawOverlays(this)
         status.text = buildString {
             if (!hasCamera()) appendLine("Nincs kamera-engedély! Beállítások → Alkalmazások → Dashcam → Engedélyek.")
             append(svc?.statusText() ?: "A dashcam szolgáltatás nem fut.\n")
             if (!battery) appendLine("⚠ Akkumulátor-optimalizálás be van kapcsolva (lent kikapcsolható)")
-            if (!overlay) appendLine("⚠ Bekapcsoláskori induláshoz engedély kell (lent)")
+            if (!overlay) appendLine("⚠ Az automatikus induláshoz és a töltéskori ébresztéshez engedély kell (lent)")
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                appendLine("⚠ Nincs helyengedély: a sebesség nem kerül a videóra")
+            }
         }
         syncPreview()
     }

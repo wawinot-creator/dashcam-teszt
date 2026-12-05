@@ -1,5 +1,6 @@
 package hu.dashcam.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,7 +10,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -19,6 +24,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -52,6 +59,9 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         private set
     private var cam: CameraCtl? = null
     private var encoder: Encoder? = null
+    private var overlay: GlOverlay? = null
+    /** Erre a felületre küldi a kamera a felvételt (OpenGL-felirat vagy közvetlenül a kódoló). */
+    private var recSurface: Surface? = null
     private var previewSurface: Surface? = null
     private var powerOn = false
     private var powerWant = false
@@ -68,6 +78,19 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     @Volatile private var iso = 0
     @Volatile private var luma = 0
     @Volatile private var manualExp = false
+    @Volatile private var speedKmh = -1
+    @Volatile private var fixAtMs = 0L
+    private val overlayFmt = SimpleDateFormat("yy.MM.dd. HH:mm:ss", Locale.US)
+
+    val isRecording get() = encoder != null
+
+    private val gps = LocationListener { loc: Location ->
+        speedKmh = if (loc.hasSpeed()) {
+            val v = loc.speed * 3.6f
+            if (v < 2f) 0 else Math.round(v)
+        } else -1
+        fixAtMs = SystemClock.elapsedRealtime()
+    }
 
     private val powerOff = Runnable {
         powerWant = false
@@ -86,6 +109,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
                     stopAtMs = 0
                     powerWant = true
                     update()
+                    wakeScreen()
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     powerOn = false
@@ -111,7 +135,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
 
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Dashcam", NotificationManager.IMPORTANCE_LOW))
-        startForeground(NOTIF_ID, buildNotif("Indul…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        promote()
 
         try {
             val c = CamConfig.pick(this)
@@ -136,6 +160,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            null -> promote()
             ACTION_START -> {
                 manual = true
                 update()
@@ -175,6 +200,63 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         stopSelf()
     }
 
+    private fun hasLocation() =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Előtérbe helyezés; a helyadat-típus csak akkor, ha van helyengedély. */
+    private fun promote() {
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if (hasLocation()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        try {
+            startForeground(NOTIF_ID, buildNotif(shortStatus()), type)
+        } catch (_: Throwable) {
+            startForeground(NOTIF_ID, buildNotif(shortStatus()), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        }
+    }
+
+    /** Töltő csatlakoztatásakor: képernyő bekapcsolása és az app előtérbe hozása. */
+    private fun wakeScreen() {
+        try {
+            @Suppress("DEPRECATION")
+            getSystemService(PowerManager::class.java).newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "dashcam:ebresztes",
+            ).acquire(5000)
+        } catch (_: Throwable) {}
+        try {
+            startActivity(
+                Intent(this, DashActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("wake", true),
+            )
+        } catch (e: Throwable) {
+            lastError = "app előtérbe hozása: ${e.message}"
+        }
+    }
+
+    private fun startGps() {
+        if (!hasLocation()) return
+        try {
+            getSystemService(LocationManager::class.java)
+                .requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gps, Looper.getMainLooper())
+        } catch (e: Throwable) {
+            lastError = "GPS: ${e.message}"
+        }
+    }
+
+    private fun stopGps() {
+        try { getSystemService(LocationManager::class.java).removeUpdates(gps) } catch (_: Throwable) {}
+        speedKmh = -1
+    }
+
+    /** A videóra írt szöveg: (dátum+idő, sebesség). A GL-szálról hívódik. */
+    private fun overlayText(): Pair<String, String> {
+        val fresh = SystemClock.elapsedRealtime() - fixAtMs < 3000
+        val v = speedKmh
+        val speed = if (fresh && v >= 0) "$v km/h" else "-- km/h"
+        return overlayFmt.format(Date()) to speed
+    }
+
     private fun isPlugged(): Boolean {
         val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         return (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
@@ -196,37 +278,55 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
             return
         }
         val camCtl = cam ?: return
+        val flip = prefs.flip == 1
         val enc = try {
             Encoder(
                 this, c.mime, c.videoSize.width, c.videoSize.height, 30,
                 prefs.bitrateMbps * 1_000_000, prefs.segmentMin * 60_000_000L,
-                if (prefs.flip == 1) 180 else 0, this,
-            ).also { it.start() }
+                0, this,
+            )
         } catch (e: Throwable) {
             lastError = "kódoló indítása: ${e.message}"
             main.postDelayed(retry, 5000)
             return
         }
+        // Felirat (dátum, idő, sebesség) OpenGL-lel; ha nem megy, felirat nélkül vesz fel.
+        val ov = try {
+            GlOverlay(enc.inputSurface, c.videoSize.width, c.videoSize.height, flip) { overlayText() }
+        } catch (e: Throwable) {
+            lastError = "felirat nem elérhető: ${e.message}"
+            null
+        }
+        if (ov == null && flip) enc.setRotation(180)
+        enc.start()
         encoder = enc
+        overlay = ov
+        val surf = ov?.inputSurface ?: enc.inputSurface
+        recSurface = surf
         recStartMs = SystemClock.elapsedRealtime()
         acquireWakeLock()
+        startGps()
         refreshUsage()
-        val surf = enc.inputSurface
         val prev = previewSurface
         camHandler.post { camCtl.set(surf, prev) }
     }
 
     private fun stopRecording() {
         val enc = encoder ?: return
+        val ov = overlay
         encoder = null
+        overlay = null
+        recSurface = null
         segName = null
         val prev = previewSurface
         val camCtl = cam
         camHandler.post {
             camCtl?.set(null, prev)
+            ov?.release()
             enc.finish()
         }
         releaseWakeLock()
+        stopGps()
     }
 
     /** Beállítás-változás után: újraindítja a felvételt az új értékekkel. */
@@ -242,7 +342,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     /** Előnézet a képernyőn (null = nincs). Csak a főszálról hívható. */
     fun setPreview(s: Surface?) {
         previewSurface = s
-        val e = encoder?.inputSurface
+        val e = recSurface
         val camCtl = cam ?: return
         camHandler.post { camCtl.set(e, s) }
     }
@@ -287,10 +387,17 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         main.post {
             if (encoder === enc) {
                 encoder = null
+                val ov = overlay
+                overlay = null
+                recSurface = null
                 val prev = previewSurface
                 val camCtl = cam
-                camHandler.post { camCtl?.set(null, prev) }
+                camHandler.post {
+                    camCtl?.set(null, prev)
+                    ov?.release()
+                }
                 releaseWakeLock()
+                stopGps()
                 main.postDelayed(retry, 2000)
             }
         }
