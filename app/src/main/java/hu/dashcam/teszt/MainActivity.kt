@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -14,6 +15,8 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.StreamConfigurationMap
@@ -32,6 +35,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Range
 import android.util.Size
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -74,14 +78,17 @@ class MainActivity : Activity() {
     private class Cam(val id: String, val ch: CameraCharacteristics, val kind: Kind, val parent: String?)
 
     /** Egy rögzítendő videó-stream. */
-    private class Spec(val physicalId: String?, val size: Size, val fps: Int, val mime: String, val tag: String)
+    private class Spec(
+        val physicalId: String?, val size: Size, val fps: Int, val mime: String, val tag: String,
+        val useCodec: Boolean = false, val cbr: Boolean = false, val bitrate: Int? = null,
+    )
 
     /** Egy megnyitandó kamera a hozzá tartozó streamekkel. */
     private class DevicePlan(val cameraId: String, val ch: CameraCharacteristics, val specs: List<Spec>)
 
     /** Egy futó felvétel. */
     private class ActiveStream(val spec: Spec, val uri: Uri, val pfd: ParcelFileDescriptor, val fileName: String) {
-        lateinit var recorder: MediaRecorder
+        lateinit var rec: Rec
         var bitrate = 0
         var prepared = false
         var started = false
@@ -168,6 +175,7 @@ class MainActivity : Activity() {
             Triple("Tesztfelvétel (10 mp)", true) { runSingleTest() },
             Triple("Két kamera egyszerre", true) { runDualTest() },
         )
+        row(Triple("Expozíció- és minőségteszt (fő kamera)", true) { runExposureTest() })
         out = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
@@ -366,6 +374,14 @@ class MainActivity : Activity() {
                 val avc = codecSupports(MediaFormat.MIMETYPE_VIDEO_AVC, s)
                 sb.appendLine("    ${"${s.width}x${s.height}".padEnd(10)} ${aspect(s).padEnd(6)} ${"max ${mf ?: "?"} fps".padEnd(11)} H.265:${if (hevc) "igen" else "nem "} H.264:${if (avc) "igen" else "nem"}")
             }
+            val extra = privateSizes(map).filter { p -> sizes.none { it == p } }
+            if (extra.isNotEmpty()) {
+                sb.appendLine("  További méretek csak MediaCodec-kel (nem MediaRecorder-rel):")
+                for (s in extra) {
+                    val hevc = codecSupports(MediaFormat.MIMETYPE_VIDEO_HEVC, s)
+                    sb.appendLine("    ${"${s.width}x${s.height}".padEnd(10)} ${aspect(s).padEnd(6)} ${"max ${privMaxFps(map, s) ?: "?"} fps".padEnd(11)} H.265:${if (hevc) "igen" else "nem"}")
+                }
+            }
             val hs = try { map.highSpeedVideoSizes } catch (_: Throwable) { emptyArray() }
             if (hs.isNotEmpty()) {
                 sb.appendLine("  Lassított (high-speed) videó: " + hs.joinToString { s ->
@@ -474,6 +490,15 @@ class MainActivity : Activity() {
 
     private fun maxFps(map: StreamConfigurationMap, s: Size): Int? = try {
         val d = map.getOutputMinFrameDuration(MediaRecorder::class.java, s)
+        if (d > 0) (1e9 / d).roundToInt() else null
+    } catch (_: Throwable) { null }
+
+    private fun privateSizes(map: StreamConfigurationMap): List<Size> =
+        (try { map.getOutputSizes(SurfaceTexture::class.java) } catch (_: Throwable) { null } ?: emptyArray())
+            .sortedByDescending { it.width.toLong() * it.height }
+
+    private fun privMaxFps(map: StreamConfigurationMap, s: Size): Int? = try {
+        val d = map.getOutputMinFrameDuration(SurfaceTexture::class.java, s)
         if (d > 0) (1e9 / d).roundToInt() else null
     } catch (_: Throwable) { null }
 
@@ -623,19 +648,138 @@ class MainActivity : Activity() {
         say("(✔ = sikerült, ◐ = csak kisebb felbontásban, ✘ = nem sikerült; részletek fent)")
     }
 
+    // ---------------------------------------------------------------- 5. Expozíció- és minőségteszt
+
+    private fun runExposureTest() = runTask {
+        val cams = withContext(Dispatchers.IO) { discover() }
+        val main = cams.firstOrNull { it.kind == Kind.LISTED && isBack(it, cams) }
+        if (main == null) {
+            say("Nincs hátsó kamera.")
+            return@runTask
+        }
+        val ch = main.ch
+        say()
+        say("=== EXPOZÍCIÓ- ÉS MINŐSÉGTESZT – kamera ${main.id}, 8 mp / próba ===")
+        say("Tipp: félhomályban (este, lámpafénynél) a legbeszédesebb. Tartsd a telefont fekve, ugyanarra a jelenetre.")
+        val base = bestSpec(ch, null, "x", false)
+        if (base == null) {
+            say("Nincs rögzíthető videóméret.")
+            return@runTask
+        }
+        val mime = base.mime
+        fun spec(tag: String, size: Size = base.size, codec: Boolean = false, cbr: Boolean = false, br: Int? = null) =
+            Spec(null, size, 30, mime, "cam${main.id}_$tag", codec, cbr, br)
+
+        val isoRange = ch.g(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val expRange = ch.g(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        fun manual(ns: Long, iso: Int): (CaptureRequest.Builder) -> Unit = { b ->
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expRange?.clamp(ns) ?: ns)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, isoRange?.clamp(iso) ?: iso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, 33_333_333L)
+        }
+        val evSteps = ch.g(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.let { (1.0 / it.toDouble()).roundToInt() } ?: 0
+        val evRange = ch.g(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+
+        class T(val label: String, val spec: Spec, val tweak: ((CaptureRequest.Builder) -> Unit)?)
+        val tests = mutableListOf(
+            T("A – automata, fix 30 fps (eddigi beállítás)", spec("A_auto30"), null),
+            T("B – automata, 15–30 fps (sötétben hosszabb záridő engedve)", spec("B_auto15-30")) { b ->
+                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, 30))
+            },
+            T("C – automata, 30 fps, +1 EV világosítás", spec("C_plus1EV")) { b ->
+                b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evRange?.clamp(evSteps) ?: evSteps)
+            },
+            T("D – KÉZI: 1/30 s, ISO 1600", spec("D_kezi_1-30s_iso1600"), manual(33_333_333L, 1600)),
+            T("E – KÉZI: 1/250 s, ISO 3200 (éjszakai dashcam-jelölt)", spec("E_kezi_1-250s_iso3200"), manual(4_000_000L, 3200)),
+            T("F – MediaCodec, ÁLLANDÓ 20 Mbps (CBR), automata", spec("F_cbr20", codec = true, cbr = true, br = 20_000_000), null),
+        )
+        val map = ch.g(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val bigger = map?.let { m ->
+            privateSizes(m).firstOrNull { s ->
+                s.width.toLong() * s.height > base.size.width.toLong() * base.size.height &&
+                    codecSupports(mime, s) && (privMaxFps(m, s) ?: 0) >= 30
+            }
+        }
+        if (bigger != null) {
+            tests += T("G – nagyobb méret MediaCodec-kel: ${bigger.width}x${bigger.height}, CBR 25 Mbps",
+                spec("G_${bigger.width}x${bigger.height}_cbr25", size = bigger, codec = true, cbr = true, br = 25_000_000), null)
+        } else {
+            say("(G – nincs ${base.size.width}x${base.size.height}-nél nagyobb, 30 fps-sel kódolható méret MediaCodec-hez sem)")
+        }
+
+        val summary = mutableListOf<String>()
+        for (t in tests) {
+            val r = runPlan(t.label, listOf(DevicePlan(main.id, ch, listOf(t.spec))), 8, t.tweak)
+            summary += if (r != null) "✔ ${t.label}: $r" else "✘ ${t.label}: nem sikerült"
+        }
+        say()
+        say("--- ÖSSZEFOGLALÓ ---")
+        summary.forEach { say(it) }
+        say("A videók fájlnevében az A…G betű mutatja, melyik beállítás. Nézd meg őket a Galériában (Movies/DashcamTeszt).")
+    }
+
+    /** A kamera által ténylegesen használt expozíció mérése (az első 1 mp után). */
+    private inner class ExpStats {
+        private var n = 0
+        private var cnt = 0
+        private var expMin = Long.MAX_VALUE
+        private var expMax = 0L
+        private var expSum = 0.0
+        private var isoMin = Int.MAX_VALUE
+        private var isoMax = 0
+        private var isoSum = 0.0
+        private var firstTs = 0L
+        private var lastTs = 0L
+        private val ae = mutableMapOf<Int, Int>()
+
+        @Synchronized
+        fun add(r: CaptureResult) {
+            n++
+            if (n <= 30) return
+            val e = r.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            val iso = r.get(CaptureResult.SENSOR_SENSITIVITY)
+            val ts = r.get(CaptureResult.SENSOR_TIMESTAMP)
+            val st = r.get(CaptureResult.CONTROL_AE_STATE)
+            cnt++
+            if (e != null) { expMin = min(expMin, e); expMax = maxOf(expMax, e); expSum += e }
+            if (iso != null) { isoMin = min(isoMin, iso); isoMax = maxOf(isoMax, iso); isoSum += iso }
+            if (ts != null) { if (firstTs == 0L) firstTs = ts; lastTs = ts }
+            if (st != null) ae[st] = (ae[st] ?: 0) + 1
+        }
+
+        @Synchronized
+        fun report(id: String): String? {
+            if (cnt == 0) return null
+            val fps = if (lastTs > firstTs) fmt("%.1f", (cnt - 1) * 1e9 / (lastTs - firstTs)) else "?"
+            val exp = if (expMax > 0) "${fmtExp(expMin)} … ${fmtExp(expMax)} (átlag ${fmtExp((expSum / cnt).toLong())})" else "nincs adat"
+            val iso = if (isoMax > 0) "$isoMin … $isoMax (átlag ${(isoSum / cnt).roundToInt()})" else "nincs adat"
+            val aes = ae.entries.sortedByDescending { it.value }.joinToString { "${aeName(it.key)} ${it.value * 100 / cnt}%" }
+            return "  mért (kamera $id, 1. mp után): záridő $exp; ISO $iso; kamera-fps $fps; AE: ${aes.ifEmpty { "nincs adat" }}"
+        }
+    }
+
+    private fun aeName(s: Int) = when (s) {
+        0 -> "INACTIVE"; 1 -> "KERES"; 2 -> "BEÁLLT"; 3 -> "ZÁROLT"; 4 -> "VAKU_KELL"; 5 -> "ELŐMÉRÉS"; else -> "#$s"
+    }
+
     // ---------------------------------------------------------------- felvétel motor
 
     /**
      * Megnyitja a kamerákat, rögzít [seconds] másodpercig, ellenőrzi a fájlokat.
      * Siker esetén rövid leírást ad vissza, hiba esetén null-t.
      */
-    private suspend fun runPlan(title: String, plans: List<DevicePlan>, seconds: Int): String? {
+    private suspend fun runPlan(
+        title: String, plans: List<DevicePlan>, seconds: Int,
+        tweak: ((CaptureRequest.Builder) -> Unit)? = null,
+    ): String? {
         say()
         say("— $title")
         val devErrors: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val devices = mutableListOf<CameraDevice>()
         val sessions = mutableListOf<CameraCaptureSession>()
         val streams = mutableListOf<ActiveStream>()
+        val stats = plans.map { ExpStats() }
         var recordedOk = false
         try {
             for (p in plans) {
@@ -648,7 +792,7 @@ class MainActivity : Activity() {
                 val dev = devices[i]
                 val mine = p.specs.map { createStream(it, streams) }
                 val outputs = mine.map { s ->
-                    OutputConfiguration(s.recorder.surface).apply { s.spec.physicalId?.let { setPhysicalCameraId(it) } }
+                    OutputConfiguration(s.rec.surface).apply { s.spec.physicalId?.let { setPhysicalCameraId(it) } }
                 }
                 try {
                     val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, camExecutor,
@@ -666,21 +810,27 @@ class MainActivity : Activity() {
                 sessions += session
                 val fps = p.specs.minOf { it.fps }
                 val req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                    mine.forEach { addTarget(it.recorder.surface) }
+                    mine.forEach { addTarget(it.rec.surface) }
                     set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
                     fpsRange(p.ch, fps)?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                    tweak?.invoke(this)
                 }
-                session.setRepeatingRequest(req.build(), null, camHandler)
+                val st = stats[i]
+                session.setRepeatingRequest(req.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                        st.add(result)
+                    }
+                }, camHandler)
             }
             for (s in streams) {
-                s.recorder.start()
+                s.rec.start()
                 s.started = true
             }
             say("  felvétel fut ($seconds mp)…")
             delay(seconds * 1000L)
             for (s in streams) {
                 try {
-                    s.recorder.stop()
+                    s.rec.stop()
                     s.stopped = true
                 } catch (e: RuntimeException) {
                     if (s.error == null) s.error = "stop() hiba – valószínűleg egy képkocka sem érkezett a kamerától (${e.message})"
@@ -694,10 +844,11 @@ class MainActivity : Activity() {
         } finally {
             for (s in sessions) try { s.close() } catch (_: Throwable) {}
             for (d in devices) try { d.close() } catch (_: Throwable) {}
-            for (s in streams) try { s.recorder.release() } catch (_: Throwable) {}
+            for (s in streams) try { s.rec.release() } catch (_: Throwable) {}
         }
 
         synchronized(devErrors) { devErrors.forEach { say("  kamera-visszajelzés: $it") } }
+        for ((i, p) in plans.withIndex()) stats[i].report(p.cameraId)?.let { say(it) }
 
         var allOk = recordedOk && streams.isNotEmpty()
         val results = mutableListOf<String>()
@@ -730,15 +881,26 @@ class MainActivity : Activity() {
 
         val hevc = spec.mime == MediaFormat.MIMETYPE_VIDEO_HEVC
         val pixelsPerSec = spec.size.width.toDouble() * spec.size.height * spec.fps
-        var br = (pixelsPerSec * (if (hevc) 0.22 else 0.33)).toInt().coerceIn(8_000_000, 100_000_000)
+        var br = spec.bitrate ?: (pixelsPerSec * (if (hevc) 0.22 else 0.33)).toInt().coerceIn(8_000_000, 100_000_000)
         val encMax = maxBitrate(spec.mime)
         if (encMax in 1 until br) br = encMax
         s.bitrate = br
 
+        val what = "${spec.size.width}x${spec.size.height} @${spec.fps} fps, ${if (hevc) "H.265" else "H.264"}, ${fmt("%.0f", br / 1e6)} Mbps"
+        if (spec.useCodec) {
+            say("  stream: $what, MediaCodec ${if (spec.cbr) "ÁLLANDÓ (CBR)" else "változó (VBR)"} bitrátával${spec.physicalId?.let { ", fizikai kamera $it" } ?: ""}")
+            try {
+                s.rec = CodecRec(spec.mime, spec.size.width, spec.size.height, spec.fps, br, spec.cbr, pfd.fileDescriptor) { s.error = it }
+                s.prepared = true
+            } catch (e: Throwable) {
+                throw TestError("MediaCodec beállítási hiba ${spec.size.width}x${spec.size.height} mérethez: ${errText(e)}")
+            }
+            return s
+        }
+
         @Suppress("DEPRECATION")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
-        s.recorder = r
-        r.setOnErrorListener { _, what, extra -> s.error = "MediaRecorder hiba: what=$what extra=$extra" }
+        r.setOnErrorListener { _, w, extra -> s.error = "MediaRecorder hiba: what=$w extra=$extra" }
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         r.setOutputFile(pfd.fileDescriptor)
@@ -747,11 +909,13 @@ class MainActivity : Activity() {
         r.setVideoFrameRate(spec.fps)
         r.setVideoSize(spec.size.width, spec.size.height)
         r.setOrientationHint(0) // fekvő videó (telefon balra elforgatva)
-        say("  stream: ${spec.size.width}x${spec.size.height} @${spec.fps} fps, ${if (hevc) "H.265" else "H.264"}, ${fmt("%.0f", br / 1e6)} Mbps${spec.physicalId?.let { ", fizikai kamera $it" } ?: ""}")
+        say("  stream: $what, MediaRecorder${spec.physicalId?.let { ", fizikai kamera $it" } ?: ""}")
         try {
             r.prepare()
+            s.rec = MediaRecorderRec(r)
             s.prepared = true
         } catch (e: Throwable) {
+            try { r.release() } catch (_: Throwable) {}
             throw TestError("MediaRecorder.prepare() hiba ${spec.size.width}x${spec.size.height} mérethez: ${errText(e)}")
         }
         return s
@@ -939,5 +1103,98 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAM = 1
+    }
+}
+
+/** Közös felület: MediaRecorder vagy MediaCodec alapú felvevő. */
+interface Rec {
+    val surface: Surface
+    fun start()
+    fun stop()
+    fun release()
+}
+
+class MediaRecorderRec(private val r: MediaRecorder) : Rec {
+    override val surface: Surface = r.surface
+    override fun start() = r.start()
+    override fun stop() = r.stop()
+    override fun release() = r.release()
+}
+
+/** MediaCodec + MediaMuxer felvevő: itt állítható az állandó bitráta (CBR). */
+class CodecRec(
+    mime: String, w: Int, h: Int, fps: Int, bitrate: Int, cbr: Boolean,
+    fd: java.io.FileDescriptor, private val onError: (String) -> Unit,
+) : Rec {
+    private val codec = android.media.MediaCodec.createEncoderByType(mime)
+    private val muxer = android.media.MediaMuxer(fd, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    override val surface: Surface
+    private var track = -1
+    @Volatile private var muxerStarted = false
+    @Volatile private var frames = 0
+    private var thread: Thread? = null
+
+    init {
+        try {
+            val f = MediaFormat.createVideoFormat(mime, w, h)
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            f.setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                if (cbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            )
+            codec.configure(f, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
+            surface = codec.createInputSurface()
+        } catch (e: Throwable) {
+            release()
+            throw e
+        }
+    }
+
+    override fun start() {
+        codec.start()
+        thread = Thread({ drain() }, "kodolo").also { it.start() }
+    }
+
+    private fun drain() {
+        val info = android.media.MediaCodec.BufferInfo()
+        try {
+            while (true) {
+                val idx = codec.dequeueOutputBuffer(info, 10_000)
+                if (idx == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    track = muxer.addTrack(codec.outputFormat)
+                    muxer.start()
+                    muxerStarted = true
+                } else if (idx >= 0) {
+                    val buf = codec.getOutputBuffer(idx)
+                    if (info.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                    if (info.size > 0 && muxerStarted && buf != null) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        muxer.writeSampleData(track, buf, info)
+                        frames++
+                    }
+                    codec.releaseOutputBuffer(idx, false)
+                    if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+            }
+        } catch (e: Throwable) {
+            onError("kódoló hiba: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    override fun stop() {
+        codec.signalEndOfInputStream()
+        thread?.join(5000)
+        codec.stop()
+        if (!muxerStarted || frames == 0) throw RuntimeException("egy képkocka sem érkezett a kódolóból")
+        muxer.stop()
+    }
+
+    override fun release() {
+        try { codec.release() } catch (_: Throwable) {}
+        try { muxer.release() } catch (_: Throwable) {}
     }
 }
