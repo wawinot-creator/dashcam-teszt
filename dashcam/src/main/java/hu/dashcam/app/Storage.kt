@@ -53,7 +53,12 @@ object Storage {
         try {
             ctx.contentResolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj,
-                "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?", arrayOf("Movies/Dashcam%"),
+                // Csak a saját mappa (pontos egyezés), csak az app által készített fájlok,
+                // és csak a "dashcam_" kezdetű nevek. Más fájlhoz nem nyúl.
+                "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND " +
+                    "${MediaStore.Video.Media.OWNER_PACKAGE_NAME} = ? AND " +
+                    "${MediaStore.Video.Media.DISPLAY_NAME} LIKE 'dashcam\\_%' ESCAPE '\\'",
+                arrayOf(DIR, ctx.packageName),
                 "${MediaStore.Video.Media.DISPLAY_NAME} ASC",
             )?.use { c ->
                 val iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
