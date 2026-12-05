@@ -119,6 +119,7 @@ class DashActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        Dash.service?.refreshStats()
         main.post(tick)
         main.post(ovTick)
     }

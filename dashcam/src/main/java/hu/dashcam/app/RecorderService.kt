@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.provider.MediaStore
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
@@ -99,6 +101,15 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     }
     private val retry = Runnable { update() }
 
+    /** A Galériában törölt/áthelyezett videók után újraszámolja a tárhelyet. */
+    private val statsRunnable = Runnable { io.execute { usage = Storage.usage(this) } }
+    private val mediaObserver = object : ContentObserver(main) {
+        override fun onChange(selfChange: Boolean) {
+            main.removeCallbacks(statsRunnable)
+            main.postDelayed(statsRunnable, 1500)
+        }
+    }
+
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
@@ -152,6 +163,10 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(powerReceiver, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(powerReceiver, f)
 
+        try {
+            contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
+        } catch (_: Throwable) {}
+
         powerOn = isPlugged()
         powerWant = powerOn
         refreshUsage()
@@ -181,6 +196,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
 
     override fun onDestroy() {
         try { unregisterReceiver(powerReceiver) } catch (_: Throwable) {}
+        try { contentResolver.unregisterContentObserver(mediaObserver) } catch (_: Throwable) {}
         main.removeCallbacksAndMessages(null)
         stopRecording()
         val c = cam
@@ -339,6 +355,12 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
                 main.postDelayed({ update() }, 1500)
             }
         }
+    }
+
+    /** Tárhely-adatok frissítése (pl. amikor a képernyő megjelenik). */
+    fun refreshStats() {
+        main.removeCallbacks(statsRunnable)
+        main.post(statsRunnable)
     }
 
     /** Előnézet a képernyőn (null = nincs). Csak a főszálról hívható. */

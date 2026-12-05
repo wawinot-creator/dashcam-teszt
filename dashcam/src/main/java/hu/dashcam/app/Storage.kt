@@ -71,6 +71,12 @@ object Storage {
     @Suppress("DEPRECATION")
     fun freeBytes(): Long = try { StatFs(Environment.getExternalStorageDirectory().path).availableBytes } catch (_: Throwable) { Long.MAX_VALUE }
 
+    /** Csak összesít (nem töröl). */
+    fun usage(ctx: Context): Usage {
+        val items = list(ctx)
+        return Usage(items.size, items.sumOf { it.size }, freeBytes())
+    }
+
     /**
      * Törli a legrégebbi fájlokat, amíg (foglalt + tartalék) a kereten belül nincs,
      * és a telefonon marad legalább [minFree] szabad hely. A [current] nevű fájlt nem törli.
