@@ -1,0 +1,307 @@
+package hu.dashcam.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.math.max
+
+/** A képernyő: előnézet a telefon beállításához, állapot, gombok, beállítások. */
+class DashActivity : Activity() {
+
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var prefs: Prefs
+    private lateinit var texture: AspectTextureView
+    private lateinit var status: TextView
+    private lateinit var settingsBox: LinearLayout
+    private var resumed = false
+    private var previewFor: RecorderService? = null
+    private var previewSize: android.util.Size? = null
+
+    private val tick = object : Runnable {
+        override fun run() {
+            refresh()
+            main.postDelayed(this, 700)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        applyOrientation()
+        buildUi()
+
+        val need = mutableListOf(Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
+        val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) startDash() else requestPermissions(missing.toTypedArray(), 1)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (hasCamera()) startDash()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (hasCamera()) startDash()
+    }
+
+    private fun hasCamera() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun startDash() {
+        startForegroundService(Intent(this, RecorderService::class.java))
+        if (intent?.getBooleanExtra("autostart", false) == true) {
+            intent?.removeExtra("autostart")
+            main.postDelayed({ moveTaskToBack(true) }, 4000)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        main.post(tick)
+    }
+
+    override fun onPause() {
+        resumed = false
+        main.removeCallbacks(tick)
+        syncPreview()
+        super.onPause()
+    }
+
+    private fun applyOrientation() {
+        requestedOrientation = if (prefs.flip == 1) ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    }
+
+    // ------------------------------------------------------------ felület
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.BLACK)
+        }
+        val frame = FrameLayout(this)
+        texture = AspectTextureView(this)
+        frame.addView(texture, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        root.addView(frame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.5f))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        status = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+        }
+        col.addView(status)
+        fun btn(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener { action() }
+            col.addView(this)
+        }
+        btn("▶ Felvétel indítása most") { send(RecorderService.ACTION_START) }
+        btn("■ Felvétel leállítása") { send(RecorderService.ACTION_STOP) }
+        btn("Beállítások ▾") { settingsBox.visibility = if (settingsBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        settingsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        col.addView(settingsBox)
+        buildSettings()
+        btn("Akkumulátor-optimalizálás kikapcsolása") { askBatteryExemption() }
+        btn("Indulás bekapcsoláskor: engedély") { askOverlay() }
+        btn("Kilépés (a dashcam leáll)") {
+            send(RecorderService.ACTION_QUIT)
+            finishAndRemoveTask()
+        }
+        val scroll = ScrollView(this).apply { addView(col) }
+        root.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        setContentView(root)
+
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = syncPreview()
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = configureTransform()
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                previewFor?.setPreview(null)
+                previewFor = null
+                return true
+            }
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+    }
+
+    private class Opt(
+        val label: String, val values: List<Int>, val fmt: (Int) -> String,
+        val get: () -> Int, val set: (Int) -> Unit, val restart: Boolean = false,
+    )
+
+    private fun buildSettings() {
+        val opts = listOf(
+            Opt("Szegmens", listOf(1, 2, 3), { "$it perc" }, { prefs.segmentMin }, { prefs.segmentMin = it }, true),
+            Opt("Tárhelykeret", listOf(10, 20, 30, 40, 50, 60, 80, 100), { "$it GB" }, { prefs.capGb }, { prefs.capGb = it }),
+            Opt("Utófelvétel (az 5 mp-en felül)", listOf(0, 30, 60), { "$it mp" }, { prefs.postRecordSec }, { prefs.postRecordSec = it }),
+            Opt("Bitráta", listOf(12, 16, 20, 24, 30, 40), { "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
+            Opt("Záridő", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
+            Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
+            Opt("Legnagyobb ISO", listOf(800, 1600, 3200, 4000), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
+            Opt("Fényerő-korrekció", listOf(-10, -5, 0, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, { prefs.evTenths = it }),
+            Opt("Kép elforgatása 180°", listOf(0, 1), { if (it == 1) "igen" else "nem" }, { prefs.flip }, {
+                prefs.flip = it
+                applyOrientation()
+            }, true),
+            Opt("Indulás a telefon bekapcsolásakor", listOf(1, 0), { if (it == 1) "igen" else "nem" }, { prefs.autoStart }, { prefs.autoStart = it }),
+        )
+        for (o in opts) {
+            val b = Button(this).apply { isAllCaps = false; textSize = 13f }
+            fun label() { b.text = "${o.label}: ${o.fmt(o.get())}" }
+            label()
+            b.setOnClickListener {
+                val i = o.values.indexOf(o.get())
+                o.set(o.values[(i + 1) % o.values.size])
+                label()
+                if (o.restart) Dash.service?.restartRecording()
+            }
+            settingsBox.addView(b)
+        }
+    }
+
+    private fun send(action: String) {
+        startForegroundService(Intent(this, RecorderService::class.java).setAction(action))
+    }
+
+    private fun askBatteryExemption() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (_: Throwable) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    private fun askOverlay() {
+        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+    }
+
+    private fun refresh() {
+        val svc = Dash.service
+        val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        val overlay = Settings.canDrawOverlays(this)
+        status.text = buildString {
+            if (!hasCamera()) appendLine("Nincs kamera-engedély! Beállítások → Alkalmazások → Dashcam → Engedélyek.")
+            append(svc?.statusText() ?: "A dashcam szolgáltatás nem fut.\n")
+            if (!battery) appendLine("⚠ Akkumulátor-optimalizálás be van kapcsolva (lent kikapcsolható)")
+            if (!overlay) appendLine("⚠ Bekapcsoláskori induláshoz engedély kell (lent)")
+        }
+        syncPreview()
+    }
+
+    // ------------------------------------------------------------ előnézet
+
+    private fun syncPreview() {
+        val svc = Dash.service
+        val ps = svc?.cfg?.previewSize
+        val want = resumed && texture.isAvailable && svc != null && ps != null
+        if (want && previewFor !== svc) {
+            previewFor?.setPreview(null)
+            val st = texture.surfaceTexture ?: return
+            st.setDefaultBufferSize(ps!!.width, ps.height)
+            previewSize = ps
+            texture.setAspect(ps.width, ps.height)
+            svc!!.setPreview(Surface(st))
+            previewFor = svc
+            configureTransform()
+        } else if (!want && previewFor != null) {
+            previewFor?.setPreview(null)
+            previewFor = null
+        }
+    }
+
+    /** Az előnézet elforgatása fekvő képernyőhöz (a Camera2 mintakód alapján). */
+    private fun configureTransform() {
+        val ps = previewSize ?: return
+        val vw = texture.width.toFloat()
+        val vh = texture.height.toFloat()
+        if (vw == 0f || vh == 0f) return
+        val rotation = display?.rotation ?: Surface.ROTATION_90
+        val m = Matrix()
+        val viewRect = RectF(0f, 0f, vw, vh)
+        val bufferRect = RectF(0f, 0f, ps.height.toFloat(), ps.width.toFloat())
+        val cx = viewRect.centerX()
+        val cy = viewRect.centerY()
+        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
+            bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
+            m.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+            val scale = max(vh / ps.height, vw / ps.width)
+            m.postScale(scale, scale, cx, cy)
+            m.postRotate(90f * (rotation - 2), cx, cy)
+        } else if (rotation == Surface.ROTATION_180) {
+            m.postRotate(180f, cx, cy)
+        }
+        texture.setTransform(m)
+    }
+}
+
+/** Képarány-tartó TextureView. */
+class AspectTextureView(ctx: Context) : TextureView(ctx) {
+    private var rw = 0
+    private var rh = 0
+
+    fun setAspect(w: Int, h: Int) {
+        if (w == rw && h == rh) return
+        rw = w
+        rh = h
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (rw == 0 || rh == 0 || w == 0 || h == 0) {
+            setMeasuredDimension(w, h)
+            return
+        }
+        if (w.toLong() * rh < h.toLong() * rw) setMeasuredDimension(w, (w.toLong() * rh / rw).toInt())
+        else setMeasuredDimension((h.toLong() * rw / rh).toInt(), h)
+    }
+}
+
+/** A telefon bekapcsolása (vagy app-frissítés) után elindítja a dashcamet. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (Prefs(ctx).autoStart != 1) return
+        val i = Intent(ctx, DashActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("autostart", true)
+        try { ctx.startActivity(i) } catch (_: Throwable) {}
+    }
+}

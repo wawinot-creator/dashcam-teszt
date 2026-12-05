@@ -27,15 +27,20 @@ jobs:
         run: gradle --no-daemon assembleDebug
 
       - name: APK átnevezése
-        run: cp app/build/outputs/apk/debug/app-debug.apk dashcam-teszt-${{ github.run_number }}.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk dashcam-teszt-${{ github.run_number }}.apk
+          cp dashcam/build/outputs/apk/debug/dashcam-debug.apk dashcam-${{ github.run_number }}.apk
 
       - name: GitHub Release közzététele
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Dashcam teszt – build ${{ github.run_number }}
+          name: Dashcam – build ${{ github.run_number }}
           body: |
             Debug APK a(z) ${{ github.sha }} commitból.
-            Telefonon: koppints az alábbi .apk fájlra a letöltéshez.
-          files: dashcam-teszt-${{ github.run_number }}.apk
+            dashcam-N.apk = a fedélzeti kamera app; dashcam-teszt-N.apk = a kamerateszt.
+            Telefonon: koppints a kívánt .apk fájlra a letöltéshez.
+          files: |
+            dashcam-${{ github.run_number }}.apk
+            dashcam-teszt-${{ github.run_number }}.apk
           make_latest: true

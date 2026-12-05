@@ -1,0 +1,298 @@
+package hu.dashcam.app
+
+import android.content.Context
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
+import android.os.Handler
+import android.view.Surface
+import java.util.concurrent.Executor
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * A kamera kezelése. Minden metódust a [handler] szálán kell hívni.
+ *
+ * Expozíció: ha a kis elemző képfolyam (YUV) működik, saját „záridő-elsőbbségi”
+ * szabályozás: a záridő rögzített (pl. 1/100 s), az ISO-t az app állítja a kép
+ * fényereje alapján. Sötétben, ha az ISO elérte a maximumot, a záridő a beállított
+ * leghosszabb értékig nőhet. Ha az elemző nem működik, a kamera saját automatikája fut.
+ */
+class CameraCtl(
+    ctx: Context,
+    private val cfg: CamConfig,
+    private val prefs: Prefs,
+    private val handler: Handler,
+    private val cb: Callback,
+) {
+    interface Callback {
+        fun onCameraError(msg: String)
+        fun onExposure(expNs: Long, iso: Int, luma: Int, manual: Boolean)
+    }
+
+    private val cm = ctx.getSystemService(CameraManager::class.java)
+    private val executor = Executor { handler.post(it) }
+    private var device: CameraDevice? = null
+    private var opening = false
+    private var session: CameraCaptureSession? = null
+    private var builder: CaptureRequest.Builder? = null
+    private var enc: Surface? = null
+    private var prev: Surface? = null
+    private var gen = 0
+    private var manual = false
+    private var expNs = 1_000_000_000L / prefs.shutterDen
+    private var iso = 400
+    private var luma = 0
+    private var frames = 0
+    private var images = 0
+    private val reader: ImageReader? = cfg.yuvSize?.let {
+        ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, 3)
+    }
+
+    init {
+        reader?.setOnImageAvailableListener({ r -> onImage(r) }, handler)
+    }
+
+    /** Milyen kimenetekre menjen a kép (felvétel, előnézet). Mindkettő null = kamera ki. */
+    fun set(encoder: Surface?, preview: Surface?) {
+        enc = encoder
+        prev = preview
+        apply()
+    }
+
+    fun close() {
+        gen++
+        enc = null
+        prev = null
+        closeSession()
+        device?.close()
+        device = null
+        try { reader?.close() } catch (_: Throwable) {}
+    }
+
+    private fun wanted() = enc != null || prev != null
+
+    private fun apply() {
+        gen++
+        closeSession()
+        if (!wanted()) {
+            device?.close()
+            device = null
+            return
+        }
+        val d = device
+        if (d != null) buildSession(d, gen) else open()
+    }
+
+    private fun open() {
+        if (opening) return
+        opening = true
+        try {
+            cm.openCamera(cfg.id, object : CameraDevice.StateCallback() {
+                override fun onOpened(c: CameraDevice) {
+                    opening = false
+                    if (!wanted()) {
+                        c.close()
+                        return
+                    }
+                    device = c
+                    buildSession(c, gen)
+                }
+
+                override fun onDisconnected(c: CameraDevice) = lost(c, "a kamerát elvette egy másik alkalmazás")
+                override fun onError(c: CameraDevice, error: Int) = lost(c, "kamerahiba (kód: $error)")
+            }, handler)
+        } catch (e: Throwable) {
+            opening = false
+            cb.onCameraError("kamera megnyitása: ${e.message}")
+            retryLater()
+        }
+    }
+
+    private fun lost(c: CameraDevice, msg: String) {
+        opening = false
+        try { c.close() } catch (_: Throwable) {}
+        if (device === c || device == null) {
+            device = null
+            session = null
+            builder = null
+        }
+        cb.onCameraError(msg)
+        retryLater()
+    }
+
+    private fun retryLater() {
+        handler.postDelayed({ if (device == null && !opening && wanted()) apply() }, 3000)
+    }
+
+    private fun closeSession() {
+        try { session?.close() } catch (_: Throwable) {}
+        session = null
+        builder = null
+    }
+
+    private fun buildSession(d: CameraDevice, g: Int) {
+        val base = listOfNotNull(enc, prev)
+        val combos = mutableListOf<List<Surface>>()
+        reader?.surface?.let { combos += base + it }
+        combos += base
+        tryCombo(d, g, combos, 0)
+    }
+
+    private fun tryCombo(d: CameraDevice, g: Int, combos: List<List<Surface>>, i: Int) {
+        if (g != gen) return
+        if (i >= combos.size) {
+            cb.onCameraError("a kamera nem fogadta el a beállítást")
+            return
+        }
+        val outs = combos[i]
+        val sc = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR, outs.map { OutputConfiguration(it) }, executor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    if (g != gen) {
+                        s.close()
+                        return
+                    }
+                    session = s
+                    manual = reader != null && outs.contains(reader.surface)
+                    startRepeating(d, s, outs)
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) = tryCombo(d, g, combos, i + 1)
+            },
+        )
+        try {
+            d.createCaptureSession(sc)
+        } catch (e: Throwable) {
+            tryCombo(d, g, combos, i + 1)
+        }
+    }
+
+    private fun startRepeating(d: CameraDevice, s: CameraCaptureSession, outs: List<Surface>) {
+        try {
+            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            outs.forEach { b.addTarget(it) }
+            b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+            if (cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            }
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            builder = b
+            applyExposure(b)
+            s.setRepeatingRequest(b.build(), captureCb, handler)
+        } catch (e: Throwable) {
+            cb.onCameraError("képfolyam indítása: ${e.message}")
+        }
+    }
+
+    private fun applyExposure(b: CaptureRequest.Builder) {
+        if (manual) {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, 33_333_333L)
+        } else {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            cfg.fpsRange30?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            val ev = (prefs.evTenths / 10.0 * cfg.evStepsPerEv).roundToInt()
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.evRange?.clamp(ev) ?: 0)
+        }
+    }
+
+    private val captureCb = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (++frames % 15 != 0) return
+            val e = result.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+            val i = result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY) ?: 0
+            cb.onExposure(e, i, luma, manual)
+        }
+    }
+
+    // ------------------------------------------------------------ saját expozíció
+
+    private fun onImage(r: ImageReader) {
+        val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return
+        try {
+            if (++images % 4 == 0) measure(img)
+        } catch (_: Throwable) {
+        } finally {
+            img.close()
+        }
+    }
+
+    /** A kép alsó kétharmadának (út, autók – az ég nélkül) átlagos fényereje. */
+    private fun measure(img: Image) {
+        val p = img.planes[0]
+        val buf = p.buffer
+        val rs = p.rowStride
+        val ps = p.pixelStride
+        val w = img.width
+        val h = img.height
+        val r0 = if (prefs.flip == 1) 0 else h / 3
+        val r1 = if (prefs.flip == 1) h * 2 / 3 else h
+        var sum = 0L
+        var n = 0
+        var y = r0
+        while (y < r1) {
+            val row = y * rs
+            var x = 0
+            while (x < w) {
+                sum += buf.get(row + x * ps).toInt() and 0xFF
+                n++
+                x += 4
+            }
+            y += 4
+        }
+        if (n == 0) return
+        val mean = sum.toDouble() / n
+        luma = mean.roundToInt()
+        if (manual) adjust(mean)
+    }
+
+    private fun adjust(mean: Double) {
+        val target = 110.0 * 2.0.pow(prefs.evTenths / 10.0)
+        var ratio = target / max(mean, 2.0)
+        if (abs(ln(ratio)) < 0.08) return
+        ratio = sqrt(ratio.coerceIn(0.25, 4.0))
+        val total = expNs.toDouble() * iso * ratio
+
+        val tgtExp = 1e9 / prefs.shutterDen
+        val maxExp = max(min(1e9 / prefs.maxShutterDen, 33_000_000.0), tgtExp).coerceAtMost(cfg.expMaxNs.toDouble())
+        val maxIso = min(prefs.maxIso, cfg.isoMax).toDouble()
+        val minIso = cfg.isoMin.toDouble()
+
+        var e = tgtExp
+        var i = total / e
+        if (i > maxIso) {
+            i = maxIso
+            e = min(total / i, maxExp)
+        }
+        if (i < minIso) {
+            i = minIso
+            e = max(total / i, cfg.expMinNs.toDouble())
+        }
+        val newExp = e.toLong()
+        val newIso = i.roundToInt()
+        if (newExp == expNs && newIso == iso) return
+        expNs = newExp
+        iso = newIso
+        val b = builder ?: return
+        val s = session ?: return
+        applyExposure(b)
+        try { s.setRepeatingRequest(b.build(), captureCb, handler) } catch (_: Throwable) {}
+    }
+}

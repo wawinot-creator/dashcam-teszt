@@ -1,0 +1,97 @@
+package hu.dashcam.app
+
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.media.MediaRecorder
+import android.util.Range
+import android.util.Size
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** A választott kamera és a hozzá illő méretek. */
+class CamConfig(
+    val id: String,
+    val videoSize: Size,
+    val mime: String,
+    val previewSize: Size,
+    val yuvSize: Size?,
+    val isoMin: Int,
+    val isoMax: Int,
+    val expMinNs: Long,
+    val expMaxNs: Long,
+    val afModes: IntArray,
+    val fpsRange30: Range<Int>?,
+    val evStepsPerEv: Int,
+    val evRange: Range<Int>?,
+) {
+    val codecName get() = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
+
+    companion object {
+        fun pick(ctx: Context): CamConfig {
+            val cm = ctx.getSystemService(CameraManager::class.java)
+            val id = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: throw IllegalStateException("nincs hátsó kamera")
+            val ch = cm.getCameraCharacteristics(id)
+            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: throw IllegalStateException("nincs stream-konfiguráció")
+
+            val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
+            fun supports(mime: String, s: Size) = encoders.any { ci ->
+                ci.supportedTypes.any { it.equals(mime, true) } &&
+                    try { ci.getCapabilitiesForType(mime).videoCapabilities.isSizeSupported(s.width, s.height) } catch (_: Throwable) { false }
+            }
+            fun fps(s: Size): Double = try {
+                val d = map.getOutputMinFrameDuration(MediaRecorder::class.java, s)
+                if (d > 0) 1e9 / d else 30.0
+            } catch (_: Throwable) { 30.0 }
+
+            var video: Size? = null
+            var mime = MediaFormat.MIMETYPE_VIDEO_HEVC
+            for (s in map.getOutputSizes(MediaRecorder::class.java).sortedByDescending { it.width.toLong() * it.height }) {
+                if (s.width > 3840 || fps(s) < 29.5) continue
+                if (supports(MediaFormat.MIMETYPE_VIDEO_HEVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_HEVC; break }
+                if (supports(MediaFormat.MIMETYPE_VIDEO_AVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_AVC; break }
+            }
+            if (video == null) throw IllegalStateException("nincs rögzíthető videóméret")
+            val aspect = video.width.toDouble() / video.height
+
+            val prevs = map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
+            val preview = prevs.filter { abs(it.width.toDouble() / it.height - aspect) < 0.03 && it.width <= 1920 }
+                .maxByOrNull { it.width.toLong() * it.height }
+                ?: prevs.filter { it.width <= 1280 }.maxByOrNull { it.width.toLong() * it.height }
+                ?: video
+
+            val yuvs = map.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
+            val yuv = yuvs.filter { it.width >= 320 && abs(it.width.toDouble() / it.height - aspect) < 0.1 }
+                .minByOrNull { it.width.toLong() * it.height }
+                ?: yuvs.filter { it.width >= 320 }.minByOrNull { it.width.toLong() * it.height }
+
+            val iso = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val exp = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+            val step = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+
+            return CamConfig(
+                id = id,
+                videoSize = video,
+                mime = mime,
+                previewSize = preview,
+                yuvSize = yuv,
+                isoMin = iso?.lower ?: 50,
+                isoMax = iso?.upper ?: 3200,
+                expMinNs = exp?.lower ?: 100_000L,
+                expMaxNs = exp?.upper ?: 33_000_000L,
+                afModes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0),
+                fpsRange30 = ranges.firstOrNull { it.lower == 30 && it.upper == 30 },
+                evStepsPerEv = step?.let { (1.0 / it.toDouble()).roundToInt() } ?: 0,
+                evRange = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE),
+            )
+        }
+    }
+}

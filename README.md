@@ -36,3 +36,25 @@ közzéteszi a repository **Releases** oldalán (`build-N` néven).
 6. Indítsd el a „Dashcam teszt” appot, és engedélyezd a kamerát.
 
 Frissítésnél ugyanígy telepítsd az újabb APK-t: a régi verziót nem kell előtte törölni.
+
+---
+
+# Dashcam app (a végleges fedélzeti kamera)
+
+Külön app („Dashcam”, `dashcam-N.apk`). A tesztapp mellett telepíthető.
+
+## Működés
+- A fő hátsó kamerával vesz fel, a legnagyobb felbontásban (A15: 2336x1080), 30 fps, H.265, állandó bitráta (alap: 20 Mbps).
+- 2 perces fájlok a **Movies/Dashcam** mappába (Galériában látszik). Ha a fájlok elérik a keretet (alap: 40 GB), a legrégebbi törlődik.
+- A felvétel a töltő csatlakoztatására indul, leválasztás után 5 mp + utófelvétel (alap: 30 mp) múlva áll le.
+- Expozíció: rögzített záridő (alap: 1/100 s, éles rendszámokhoz), az ISO-t az app állítja (max. 3200). Sötétben, ha az ISO a maximumon van, a záridő 1/50 s-ig nőhet.
+- Hang nincs.
+
+## Első beállítás (egyszer)
+1. Telepítsd a `dashcam-N.apk`-t, és nyisd meg. Engedélyezd a kamerát és az értesítéseket.
+2. Nyomd meg: **Akkumulátor-optimalizálás kikapcsolása** → Engedélyezés.
+3. Nyomd meg: **Indulás bekapcsoláskor: engedély** → kapcsold be: „Megjelenítés más alkalmazások felett”.
+4. Samsung: Beállítások → Akkumulátor → Háttérhasználat korlátai → **Soha nem alvó alkalmazások** → add hozzá a Dashcamet.
+5. Az előnézeten állítsd be a telefon helyzetét. Fekve, a telefon teteje balra. Ha fordítva rögzíted: Beállítások → Kép elforgatása 180°.
+
+Ezután az appot be lehet zárni. Az értesítési sávban látszik, hogy fut. Teljesen leállítani a **Kilépés** gombbal lehet.

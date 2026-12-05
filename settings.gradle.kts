@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "DashcamTeszt"
 include(":app")
+include(":dashcam")
