@@ -227,6 +227,8 @@ class DashActivity : Activity() {
             Opt("Záridő", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
             Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
             Opt("Legnagyobb ISO", listOf(800, 1600, 3200, 4000), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
+            Opt("Éjszakai fényerő", listOf(70, 85, 100, 110), { "$it" }, { prefs.nightTarget }, { prefs.nightTarget = it }),
+            Opt("Csúcsfény-védelem", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.highlight }, { prefs.highlight = it }),
             Opt("Fényerő-korrekció", listOf(-10, -5, 0, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, { prefs.evTenths = it }),
             Opt("Kép elforgatása 180°", listOf(0, 1), { if (it == 1) "igen" else "nem" }, { prefs.flip }, {
                 prefs.flip = it

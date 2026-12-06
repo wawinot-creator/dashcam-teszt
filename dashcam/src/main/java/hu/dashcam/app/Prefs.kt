@@ -20,7 +20,11 @@ class Prefs(ctx: Context) {
     /** Cél záridő: 1/x s. */
     var shutterDen: Int get() = int("sh", 100); set(v) = put("sh", v)
     /** Leghosszabb engedett záridő sötétben: 1/x s. */
-    var maxShutterDen: Int get() = int("shmax", 50); set(v) = put("shmax", v)
+    var maxShutterDen: Int get() = int("shmax2", 100); set(v) = put("shmax2", v)
+    /** Éjszakai célfényerő (0–255 átlag); nappal 110. Kisebb = sötétebb, de kevésbé beégő kép. */
+    var nightTarget: Int get() = int("night", 85); set(v) = put("night", v)
+    /** 1 = csúcsfény-védelem (fényszórók, rendszám ne égjen ki). */
+    var highlight: Int get() = int("hl", 1); set(v) = put("hl", v)
     /** Legnagyobb ISO. */
     var maxIso: Int get() = int("iso", 3200); set(v) = put("iso", v)
     /** Fényerő-korrekció tized EV-ben. */

@@ -234,7 +234,10 @@ class CameraCtl(
         }
     }
 
-    /** A kép alsó kétharmadának (út, autók – az ég nélkül) átlagos fényereje. */
+    /**
+     * A kép alsó kétharmadának (út, autók – az ég nélkül) átlagos fényereje,
+     * és a beégett (majdnem fehér) képpontok aránya ugyanitt.
+     */
     private fun measure(img: Image) {
         val p = img.planes[0]
         val buf = p.buffer
@@ -246,12 +249,15 @@ class CameraCtl(
         val r1 = if (prefs.flip == 1) h * 2 / 3 else h
         var sum = 0L
         var n = 0
+        var hot = 0
         var y = r0
         while (y < r1) {
             val row = y * rs
             var x = 0
             while (x < w) {
-                sum += buf.get(row + x * ps).toInt() and 0xFF
+                val v = buf.get(row + x * ps).toInt() and 0xFF
+                sum += v
+                if (v >= 235) hot++
                 n++
                 x += 4
             }
@@ -260,19 +266,31 @@ class CameraCtl(
         if (n == 0) return
         val mean = sum.toDouble() / n
         luma = mean.roundToInt()
-        if (manual) adjust(mean)
+        if (manual) adjust(mean, hot.toDouble() / n)
     }
 
-    private fun adjust(mean: Double) {
-        val target = 110.0 * 2.0.pow(prefs.evTenths / 10.0)
+    private fun adjust(mean: Double, hotFrac: Double) {
+        val tgtExp = 1e9 / prefs.shutterDen
+        val maxIso = min(prefs.maxIso, cfg.isoMax).toDouble()
+
+        // Célfényerő: nappal 110; ahogy sötétedik (az ISO a maximum felé jár),
+        // fokozatosan az éjszakai célértékre csökken – így éjjel kevésbé égnek ki
+        // a fényszórók és a rendszámok, és kevesebb a zaj.
+        val dayIso = min(400.0, maxIso)
+        val dark = ((ln(iso.toDouble() * expNs / tgtExp) - ln(dayIso)) / ln(maxIso / dayIso).coerceAtLeast(0.1))
+            .coerceIn(0.0, 1.0)
+        var target = (110.0 + (prefs.nightTarget - 110.0) * dark) * 2.0.pow(prefs.evTenths / 10.0)
+        // Csúcsfény-védelem: ha a mért részen sok a beégett képpont, sötétebb cél
+        // (legfeljebb 1 fényértékkel).
+        if (prefs.highlight == 1 && hotFrac > 0.01) {
+            target *= (1.0 - 12.0 * (hotFrac - 0.01)).coerceIn(0.5, 1.0)
+        }
         var ratio = target / max(mean, 2.0)
         if (abs(ln(ratio)) < 0.08) return
         ratio = sqrt(ratio.coerceIn(0.25, 4.0))
         val total = expNs.toDouble() * iso * ratio
 
-        val tgtExp = 1e9 / prefs.shutterDen
         val maxExp = max(min(1e9 / prefs.maxShutterDen, 33_000_000.0), tgtExp).coerceAtMost(cfg.expMaxNs.toDouble())
-        val maxIso = min(prefs.maxIso, cfg.isoMax).toDouble()
         val minIso = cfg.isoMin.toDouble()
 
         var e = tgtExp
