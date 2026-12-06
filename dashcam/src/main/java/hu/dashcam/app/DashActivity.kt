@@ -35,6 +35,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.max
 
+private const val REQ_VIDEO = 41
+
 /** A képernyő: előnézet a telefon beállításához, állapot, gombok, beállítások. */
 class DashActivity : Activity() {
 
@@ -90,6 +92,41 @@ class DashActivity : Activity() {
         setIntent(intent)
         handleWake(intent)
         if (hasCamera()) startDash()
+    }
+
+    // ------------------------------------------------------------ állóképek exportja
+
+    private lateinit var exportBtn: Button
+    private var exporting = false
+
+    private fun pickVideo() {
+        if (exporting) return
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/*"
+        }
+        try { startActivityForResult(i, REQ_VIDEO) } catch (_: Throwable) {}
+    }
+
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != REQ_VIDEO || resultCode != RESULT_OK || uri == null) return
+        exporting = true
+        val ui = Handler(Looper.getMainLooper())
+        Thread({
+            val n = try {
+                FrameExport.export(this, uri) { done, all -> ui.post { exportBtn.text = "Képek mentése: $done / $all…" } }
+            } catch (_: Throwable) { -1 }
+            ui.post {
+                exporting = false
+                exportBtn.text = "Állóképek mentése egy videóból (megosztáshoz)"
+                android.widget.Toast.makeText(this,
+                    if (n > 0) "$n kép mentve: Galéria → Pictures/DashcamKepek" else "Nem sikerült képet menteni",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }, "kepexport").start()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -191,6 +228,7 @@ class DashActivity : Activity() {
         }
         col.addView(settingsBox)
         buildSettings()
+        exportBtn = btn("Állóképek mentése egy videóból (megosztáshoz)") { pickVideo() }
         btn("Akkumulátor-optimalizálás kikapcsolása") { askBatteryExemption() }
         btn("Indulás és ébresztés: engedély") { askOverlay() }
         btn("Kilépés (a dashcam leáll)") {
