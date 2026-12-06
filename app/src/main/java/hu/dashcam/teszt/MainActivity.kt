@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private class Spec(
         val physicalId: String?, val size: Size, val fps: Int, val mime: String, val tag: String,
         val useCodec: Boolean = false, val cbr: Boolean = false, val bitrate: Int? = null,
+        val hlg10: Boolean = false,
     )
 
     /** Egy megnyitandó kamera a hozzá tartozó streamekkel. */
@@ -176,6 +177,7 @@ class MainActivity : Activity() {
             Triple("Két kamera egyszerre", true) { runDualTest() },
         )
         row(Triple("Expozíció- és minőségteszt (fő kamera)", true) { runExposureTest() })
+        row(Triple("Stabilizálás / 4K / 60 fps / HDR teszt", true) { runStabTest() })
         out = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
@@ -287,6 +289,7 @@ class MainActivity : Activity() {
 
         describeEncoders(sb)
         describeConcurrency(cams, sb)
+        describeDevice(sb)
         sb.appendLine()
         sb.appendLine("Videók helye a teszt után: Galéria / Movies/DashcamTeszt mappa.")
         return sb.toString()
@@ -349,6 +352,24 @@ class MainActivity : Activity() {
         val af = ch.g(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         val minFocus = ch.g(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
         sb.appendLine("  Autofókusz módok: ${af.joinToString { afName(it) }.ifEmpty { "nincs" }}${if (minFocus == 0f) " (fix fókusz)" else ""}")
+
+        // Képfeldolgozás (zajszűrés, élesítés, tónus, jelenetek, zoom)
+        sb.appendLine("  Zajszűrés módok: ${(ch.g(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)).joinToString { nrName(it) }}")
+        sb.appendLine("  Élesítés módok: ${(ch.g(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: IntArray(0)).joinToString { edgeName(it) }}")
+        sb.appendLine("  Tónusgörbe módok: ${(ch.g(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: IntArray(0)).joinToString { tmName(it) }}")
+        sb.appendLine("  Jelenet módok: ${(ch.g(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: IntArray(0)).joinToString { sceneName(it) }}")
+        sb.appendLine("  Torzításkorrekció: ${(ch.g(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: IntArray(0)).joinToString { listOf("KI", "GYORS", "MINŐSÉGI").getOrElse(it) { "#$it" } }.ifEmpty { "nincs" }}")
+        if (Build.VERSION.SDK_INT >= 30) {
+            ch.g(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { sb.appendLine("  Zoom-arány: ${fmt("%.2f", it.lower)}× – ${fmt("%.1f", it.upper)}× (lencseváltással)") }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val uc = ch.g(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)
+            if (uc != null) sb.appendLine("  Stream-felhasználások: ${uc.joinToString { useCaseName(it) }}")
+        }
+        val sessKeys = try { ch.availableSessionKeys?.map { it.name } } catch (_: Throwable) { null }
+        if (!sessKeys.isNullOrEmpty()) sb.appendLine("  Munkamenet-kulcsok: ${sessKeys.joinToString()}")
+        val vendor = try { ch.keys.map { it.name }.filter { !it.startsWith("android.") } } catch (_: Throwable) { emptyList() }
+        if (vendor.isNotEmpty()) sb.appendLine("  Gyártói kulcsok (${vendor.size} db): ${vendor.filter { k -> listOf("hdr", "stab", "night", "vdis", "super", "fps", "video").any { k.contains(it, true) } }.joinToString().ifEmpty { "(nincs releváns)" }}")
 
         // FPS tartományok
         val fpsRanges = ch.g(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
@@ -792,7 +813,12 @@ class MainActivity : Activity() {
                 val dev = devices[i]
                 val mine = p.specs.map { createStream(it, streams) }
                 val outputs = mine.map { s ->
-                    OutputConfiguration(s.rec.surface).apply { s.spec.physicalId?.let { setPhysicalCameraId(it) } }
+                    OutputConfiguration(s.rec.surface).apply {
+                        s.spec.physicalId?.let { setPhysicalCameraId(it) }
+                        if (s.spec.hlg10 && Build.VERSION.SDK_INT >= 33) {
+                            setDynamicRangeProfile(android.hardware.camera2.params.DynamicRangeProfiles.HLG10)
+                        }
+                    }
                 }
                 try {
                     val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, camExecutor,
@@ -890,7 +916,7 @@ class MainActivity : Activity() {
         if (spec.useCodec) {
             say("  stream: $what, MediaCodec ${if (spec.cbr) "ÁLLANDÓ (CBR)" else "változó (VBR)"} bitrátával${spec.physicalId?.let { ", fizikai kamera $it" } ?: ""}")
             try {
-                s.rec = CodecRec(spec.mime, spec.size.width, spec.size.height, spec.fps, br, spec.cbr, pfd.fileDescriptor) { s.error = it }
+                s.rec = CodecRec(spec.mime, spec.size.width, spec.size.height, spec.fps, br, spec.cbr, pfd.fileDescriptor, { s.error = it }, spec.hlg10)
                 s.prepared = true
             } catch (e: Throwable) {
                 throw TestError("MediaCodec beállítási hiba ${spec.size.width}x${spec.size.height} mérethez: ${errText(e)}")
@@ -1050,6 +1076,123 @@ class MainActivity : Activity() {
         else -> "ismeretlen ($l)"
     }
 
+    private fun describeDevice(sb: StringBuilder) {
+        sb.appendLine()
+        sb.appendLine("--- TELEFON (melegedés, tárhely, akku) ---")
+        try {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            val st = pm.currentThermalStatus
+            val names = listOf("normál", "enyhe", "közepes", "erős", "kritikus", "vészhelyzet", "leállás")
+            sb.appendLine("Hőállapot: ${names.getOrElse(st) { "#$st" }}")
+            if (Build.VERSION.SDK_INT >= 30) {
+                val hr = pm.getThermalHeadroom(10)
+                sb.appendLine("Hő-tartalék (10 mp múlva, 1.0 = korlát): ${if (hr.isNaN()) "nem elérhető" else fmt("%.2f", hr)}")
+            }
+        } catch (e: Throwable) { sb.appendLine("Hőállapot: nem elérhető") }
+        try {
+            val bi = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            if (bi != null) {
+                val t = bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+                val lvl = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                val plug = bi.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+                sb.appendLine("Akku: $lvl%, ${fmt("%.1f", t)} °C, töltő: ${if (plug != 0) "igen" else "nem"}")
+            }
+        } catch (_: Throwable) {}
+        try {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            sb.appendLine("RAM: ${fmt("%.1f", mi.totalMem / 1e9)} GB")
+            @Suppress("DEPRECATION")
+            val sf = android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path)
+            sb.appendLine("Tárhely: ${fmt("%.0f", sf.totalBytes / 1e9)} GB, ebből szabad ${fmt("%.0f", sf.availableBytes / 1e9)} GB")
+        } catch (_: Throwable) {}
+        sb.appendLine("Szenzorok: " + try {
+            val sm = getSystemService(android.hardware.SensorManager::class.java)
+            listOf(android.hardware.Sensor.TYPE_ACCELEROMETER to "gyorsulásmérő", android.hardware.Sensor.TYPE_GYROSCOPE to "giroszkóp",
+                android.hardware.Sensor.TYPE_LIGHT to "fényérzékelő", android.hardware.Sensor.TYPE_PRESSURE to "légnyomás",
+                android.hardware.Sensor.TYPE_SIGNIFICANT_MOTION to "mozgásérzékelés")
+                .joinToString { (t, n) -> "$n:${if (sm.getDefaultSensor(t) != null) "van" else "nincs"}" }
+        } catch (_: Throwable) { "?" })
+    }
+
+    private fun nrName(m: Int) = when (m) { 0 -> "KI"; 1 -> "GYORS"; 2 -> "MINŐSÉGI"; 3 -> "MINIMÁLIS"; 4 -> "ZSL"; else -> "#$m" }
+    private fun edgeName(m: Int) = when (m) { 0 -> "KI"; 1 -> "GYORS"; 2 -> "MINŐSÉGI"; 3 -> "ZSL"; else -> "#$m" }
+    private fun tmName(m: Int) = when (m) { 0 -> "GÖRBE"; 1 -> "GYORS"; 2 -> "MINŐSÉGI"; 3 -> "GAMMA"; 4 -> "PRESET"; else -> "#$m" }
+    private fun sceneName(m: Int) = when (m) {
+        0 -> "KI"; 1 -> "ARC"; 5 -> "ÉJSZAKA"; 8 -> "SPORT"; 16 -> "VIDEÓ-HDR(NAGYSEB.)"; 18 -> "HDR"; else -> "#$m"
+    }
+    private fun useCaseName(m: Long) = when (m) {
+        0L -> "ALAP"; 1L -> "ELŐNÉZET"; 2L -> "FOTÓ"; 3L -> "VIDEÓ"; 4L -> "ELŐNÉZET+VIDEÓ"; 5L -> "VIDEÓHÍVÁS"; 6L -> "KAMERAPÁLYA"; else -> "#$m"
+    }
+
+    // ---------------------------------------------------------------- 6. Stabilizálás / 4K / 60 fps / HDR
+
+    private fun runStabTest() = runTask {
+        val cams = withContext(Dispatchers.IO) { discover() }
+        val main = cams.firstOrNull { it.kind == Kind.LISTED && isBack(it, cams) }
+        if (main == null) { say("Nincs hátsó kamera."); return@runTask }
+        val ch = main.ch
+        val map = ch.g(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        if (map == null) { say("Nincs stream-adat."); return@runTask }
+        say()
+        say("=== STABILIZÁLÁS / 4K / 60 FPS / HDR TESZT – kamera ${main.id}, 10 mp / próba ===")
+        say("Tipp: autóban, menet közben futtasd (utasként vagy tartóban), fekvő telefonnal – így látszik a stabilizálás hatása.")
+        val hevc = MediaFormat.MIMETYPE_VIDEO_HEVC
+        val all = (videoSizes(map) + privateSizes(map)).distinct()
+        val uhd = all.firstOrNull { it.width == 3840 && it.height == 2160 }
+        val base = uhd ?: bestSpec(ch, null, "x", false)?.size
+        if (base == null) { say("Nincs rögzíthető videóméret."); return@runTask }
+        val fhd = all.firstOrNull { it.width == 1920 && it.height == 1080 }
+        val tag = "${base.width}x${base.height}"
+        fun sp(t: String, size: Size = base, fps: Int = 30, br: Int = 40_000_000, hlg: Boolean = false) =
+            Spec(null, size, fps, hevc, "cam${main.id}_$t", useCodec = true, cbr = true, bitrate = br, hlg10 = hlg)
+
+        val vstab = ch.g(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+        val ois = (ch.g(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)).contains(1)
+        val nrModes = ch.g(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)
+        fun stab(eis: Int, oisOn: Boolean, nr: Int? = null): (CaptureRequest.Builder) -> Unit = { b ->
+            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, eis)
+            if (ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, if (oisOn) 1 else 0)
+            nr?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+        }
+
+        class T(val label: String, val spec: Spec, val tweak: (CaptureRequest.Builder) -> Unit)
+        val tests = mutableListOf<T>()
+        tests += T("S1 – $tag 30 fps, OIS be, EIS ki (alap)", sp("S1_ois"), stab(0, true))
+        if (ois) tests += T("S2 – $tag 30 fps, OIS KI, EIS ki", sp("S2_nincs_stab"), stab(0, false))
+        else say("(S2 – nincs optikai stabilizátor, kimarad)")
+        if (vstab.contains(1)) tests += T("S3 – $tag 30 fps, OIS + EIS (elektronikus) BE", sp("S3_eis"), stab(1, true))
+        else say("(S3 – nincs elektronikus stabilizálás (EIS), kimarad)")
+        if (Build.VERSION.SDK_INT >= 33 && vstab.contains(2)) tests += T("S4 – $tag 30 fps, ELŐNÉZET-STABILIZÁLÁS", sp("S4_prevstab"), stab(2, true))
+        else say("(S4 – nincs előnézet-stabilizálás, kimarad)")
+        if (nrModes.contains(2)) tests += T("S5 – $tag 30 fps, MINŐSÉGI zajszűrés", sp("S5_nr_hq"), stab(0, true, 2))
+        val f60 = listOfNotNull(uhd, fhd).firstOrNull { s ->
+            (privMaxFps(map, s) ?: 0) >= 60 && fpsRange(ch, 60) != null &&
+                encodersFor(hevc).any { ci -> try { ci.getCapabilitiesForType(hevc).videoCapabilities.areSizeAndRateSupported(s.width, s.height, 60.0) } catch (_: Throwable) { false } }
+        }
+        if (f60 != null) tests += T("S6 – ${f60.width}x${f60.height} 60 fps, OIS", sp("S6_60fps", size = f60, fps = 60, br = 60_000_000), stab(0, true))
+        else say("(S6 – 60 fps nem támogatott, kimarad)")
+        val hlgOk = Build.VERSION.SDK_INT >= 33 &&
+            ch.g(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)?.supportedProfiles?.contains(2L) == true &&
+            encodersFor(hevc).any { ci -> try { ci.getCapabilitiesForType(hevc).profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 } } catch (_: Throwable) { false } }
+        if (hlgOk) tests += T("S7 – $tag 30 fps, 10 bites HDR (HLG), OIS", sp("S7_hdr_hlg", hlg = true), stab(0, true))
+        else say("(S7 – 10 bites HDR (HLG) nem támogatott, kimarad)")
+
+        val summary = mutableListOf<String>()
+        for (t in tests) {
+            val r = runPlan(t.label, listOf(DevicePlan(main.id, ch, listOf(t.spec))), 10, t.tweak)
+            summary += if (r != null) "✔ ${t.label}: $r" else "✘ ${t.label}: nem sikerült"
+        }
+        say()
+        say("--- ÖSSZEFOGLALÓ ---")
+        summary.forEach { say(it) }
+        try {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            say("Hőállapot a teszt végén: ${listOf("normál", "enyhe", "közepes", "erős", "kritikus", "vészhelyzet", "leállás").getOrElse(pm.currentThermalStatus) { "?" }}")
+        } catch (_: Throwable) {}
+        say("A fájlnévben az S1…S7 jelzi a beállítást (Galéria / Movies/DashcamTeszt).")
+    }
+
     private fun capName(c: Int) = when (c) {
         0 -> "BACKWARD_COMPATIBLE"; 1 -> "MANUAL_SENSOR"; 2 -> "MANUAL_POST_PROCESSING"; 3 -> "RAW"
         4 -> "PRIVATE_REPROCESSING"; 5 -> "READ_SENSOR_SETTINGS"; 6 -> "BURST_CAPTURE"; 7 -> "YUV_REPROCESSING"
@@ -1125,6 +1268,7 @@ class MediaRecorderRec(private val r: MediaRecorder) : Rec {
 class CodecRec(
     mime: String, w: Int, h: Int, fps: Int, bitrate: Int, cbr: Boolean,
     fd: java.io.FileDescriptor, private val onError: (String) -> Unit,
+    hlg10: Boolean = false,
 ) : Rec {
     private val codec = android.media.MediaCodec.createEncoderByType(mime)
     private val muxer = android.media.MediaMuxer(fd, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -1141,6 +1285,12 @@ class CodecRec(
             f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (hlg10) {
+                f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+                f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
+                f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            }
             f.setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
                 if (cbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
