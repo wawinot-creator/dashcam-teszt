@@ -211,6 +211,7 @@ class CameraCtl(
             b.set(CaptureRequest.SENSOR_FRAME_DURATION, 33_333_333L)
         } else {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
             cfg.fpsRange30?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             val ev = (prefs.evTenths / 10.0 * cfg.evStepsPerEv).roundToInt()
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.evRange?.clamp(ev) ?: 0)
@@ -307,6 +308,14 @@ class CameraCtl(
             i = minIso
             e = max(total / i, cfg.expMinNs.toDouble())
         }
+        // Villogás ellen: a hálózati (50 Hz) lámpák és LED-ek 100-szor villannak másodpercenként.
+        // 1/100 s-nál hosszabb záridő csak 10 ms többszöröse lehet (10, 20, 30 ms), így
+        // minden képkockára ugyanannyi fény jut, nincs villogás. A különbséget az ISO pótolja.
+        if (prefs.antiFlicker == 1 && e > FLICKER_NS) {
+            val q = (e / FLICKER_NS).toInt().coerceAtLeast(1) * FLICKER_NS
+            i = (i * e / q).coerceIn(minIso, maxIso)
+            e = q
+        }
         val newExp = e.toLong()
         val newIso = i.roundToInt()
         if (newExp == expNs && newIso == iso) return
@@ -316,5 +325,10 @@ class CameraCtl(
         val s = session ?: return
         applyExposure(b)
         try { s.setRepeatingRequest(b.build(), captureCb, handler) } catch (_: Throwable) {}
+    }
+
+    private companion object {
+        /** 100 Hz-es villogás periódusa (50 Hz-es hálózat). */
+        const val FLICKER_NS = 10_000_000.0
     }
 }
