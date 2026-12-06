@@ -28,15 +28,19 @@ class CamConfig(
     val fpsRange30: Range<Int>?,
     val evStepsPerEv: Int,
     val evRange: Range<Int>?,
+    val ois: Boolean,
+    val back: Int,
 ) {
     val codecName get() = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
 
     companion object {
-        fun pick(ctx: Context): CamConfig {
+        /** [which]: hányadik hátsó kamera (0 = fő); [maxWidth]: legnagyobb videószélesség. */
+        fun pick(ctx: Context, which: Int = 0, maxWidth: Int = 3840): CamConfig {
             val cm = ctx.getSystemService(CameraManager::class.java)
-            val id = cm.cameraIdList.firstOrNull {
+            val backs = cm.cameraIdList.filter {
                 cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-            } ?: throw IllegalStateException("nincs hátsó kamera")
+            }
+            val id = backs.getOrNull(which) ?: backs.firstOrNull() ?: throw IllegalStateException("nincs hátsó kamera")
             val ch = cm.getCameraCharacteristics(id)
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?: throw IllegalStateException("nincs stream-konfiguráció")
@@ -54,7 +58,7 @@ class CamConfig(
             var video: Size? = null
             var mime = MediaFormat.MIMETYPE_VIDEO_HEVC
             for (s in map.getOutputSizes(MediaRecorder::class.java).sortedByDescending { it.width.toLong() * it.height }) {
-                if (s.width > 3840 || fps(s) < 29.5) continue
+                if (s.width > maxWidth || fps(s) < 29.5) continue
                 if (supports(MediaFormat.MIMETYPE_VIDEO_HEVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_HEVC; break }
                 if (supports(MediaFormat.MIMETYPE_VIDEO_AVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_AVC; break }
             }
@@ -91,6 +95,8 @@ class CamConfig(
                 fpsRange30 = ranges.firstOrNull { it.lower == 30 && it.upper == 30 },
                 evStepsPerEv = step?.let { (1.0 / it.toDouble()).roundToInt() } ?: 0,
                 evRange = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE),
+                ois = (ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)).contains(1),
+                back = backs.indexOf(id),
             )
         }
     }

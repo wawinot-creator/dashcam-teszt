@@ -191,6 +191,10 @@ class CameraCtl(
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             }
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            // Optikai stabilizálás (ha van): éjjel kevesebb rázkódásos elmosódás, nem vág a képből.
+            if (cfg.ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            // Elektronikus stabilizálás ki: vágna a képből, és a mozgó tárgyakat elkenheti.
+            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             builder = b
             applyExposure(b)
             s.setRepeatingRequest(b.build(), captureCb, handler)

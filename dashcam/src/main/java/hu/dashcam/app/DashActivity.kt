@@ -223,7 +223,16 @@ class DashActivity : Activity() {
             Opt("Szegmens", listOf(1, 2, 3), { "$it perc" }, { prefs.segmentMin }, { prefs.segmentMin = it }, true),
             Opt("Tárhelykeret", listOf(10, 20, 30, 40, 50, 60, 80, 100), { "$it GB" }, { prefs.capGb }, { prefs.capGb = it }),
             Opt("Utófelvétel (az 5 mp-en felül)", listOf(0, 30, 60), { "$it mp" }, { prefs.postRecordSec }, { prefs.postRecordSec = it }),
-            Opt("Bitráta", listOf(12, 16, 20, 24, 30, 40), { "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
+            Opt("Kamera", listOf(0, 1), { if (it == 1) "ultraszéles" else "fő (széles)" }, { prefs.camera }, {
+                prefs.camera = it
+                Dash.service?.reconfigureCamera()
+            }),
+            Opt("Felbontás", listOf(0, 1), { if (it == 1) "1080p" else "legnagyobb (4K)" }, { prefs.res }, {
+                prefs.res = it
+                Dash.service?.reconfigureCamera()
+            }),
+            Opt("Melegedésnél 1080p-re vált", listOf(1, 0), { if (it == 1) "igen" else "nem" }, { prefs.thermal }, { prefs.thermal = it }),
+            Opt("Bitráta", listOf(0, 16, 20, 24, 30, 40, 50, 60), { if (it == 0) "auto" else "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
             Opt("Záridő", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
             Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
             Opt("Legnagyobb ISO", listOf(800, 1600, 3200, 4000), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),

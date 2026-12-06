@@ -148,13 +148,10 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Dashcam", NotificationManager.IMPORTANCE_LOW))
         promote()
 
+        openCameraConfig()
         try {
-            val c = CamConfig.pick(this)
-            cfg = c
-            cam = CameraCtl(this, c, prefs, camHandler, this)
-        } catch (e: Throwable) {
-            lastError = "kamera: ${e.message}"
-        }
+            getSystemService(PowerManager::class.java).addThermalStatusListener(mainExecutor, thermalListener)
+        } catch (_: Throwable) {}
 
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -195,6 +192,8 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     }
 
     override fun onDestroy() {
+        try { getSystemService(PowerManager::class.java).removeThermalStatusListener(thermalListener) } catch (_: Throwable) {}
+        main.removeCallbacks(thermalRecover)
         try { unregisterReceiver(powerReceiver) } catch (_: Throwable) {}
         try { contentResolver.unregisterContentObserver(mediaObserver) } catch (_: Throwable) {}
         main.removeCallbacksAndMessages(null)
@@ -290,6 +289,79 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         updateNotif()
     }
 
+    // ------------------------------------------------------------ kamera-konfiguráció, melegedés
+
+    /** true = melegedés miatt átmenetileg 1080p. */
+    @Volatile private var thermalLow = false
+
+    private fun maxWidth() = if (prefs.res == 1 || thermalLow) 1920 else 3840
+
+    /** A tényleges bitráta (Mbps): „auto” esetén a felbontáshoz igazítva. */
+    fun bitrate(): Int {
+        val b = prefs.bitrateMbps
+        if (b > 0) return b
+        val w = cfg?.videoSize?.width ?: 1920
+        return when {
+            w >= 3000 -> 40
+            w > 1920 -> 24
+            else -> 16
+        }
+    }
+
+    private fun openCameraConfig() {
+        try {
+            val c = CamConfig.pick(this, prefs.camera, maxWidth())
+            cfg = c
+            cam = CameraCtl(this, c, prefs, camHandler, this)
+        } catch (e: Throwable) {
+            cfg = null
+            cam = null
+            lastError = "kamera: ${e.message}"
+        }
+    }
+
+    /** Kamera vagy felbontás változott: a kamerát újranyitja, a felvételt újraindítja. */
+    fun reconfigureCamera() {
+        main.post {
+            val wasRec = encoder != null
+            stopRecording()
+            val old = cam
+            cam = null
+            camHandler.post { old?.close() }
+            openCameraConfig()
+            val prev = previewSurface
+            val cc = cam
+            if (!wasRec && prev != null && cc != null) camHandler.post { cc.set(null, prev) }
+            main.postDelayed({ update() }, 1500)
+        }
+    }
+
+    private val thermalRecover = Runnable {
+        if (thermalLow) {
+            thermalLow = false
+            if (prefs.res == 0) reconfigureCamera()
+        }
+    }
+
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { st ->
+        if (st >= PowerManager.THERMAL_STATUS_SEVERE) {
+            main.removeCallbacks(thermalRecover)
+            if (!thermalLow && prefs.thermal == 1) {
+                thermalLow = true
+                lastError = "a telefon melegszik: átváltás 1080p-re"
+                if ((cfg?.videoSize?.width ?: 0) > 1920) reconfigureCamera()
+            }
+        } else if (st <= PowerManager.THERMAL_STATUS_LIGHT) {
+            // 10 perc nyugalom után vissza a teljes felbontásra.
+            if (thermalLow) {
+                main.removeCallbacks(thermalRecover)
+                main.postDelayed(thermalRecover, 10 * 60_000L)
+            }
+        } else {
+            main.removeCallbacks(thermalRecover)
+        }
+    }
+
     private fun startRecording() {
         val c = cfg ?: run {
             lastError = lastError ?: "nincs használható kamera"
@@ -300,7 +372,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         val enc = try {
             Encoder(
                 this, c.mime, c.videoSize.width, c.videoSize.height, 30,
-                prefs.bitrateMbps * 1_000_000, prefs.segmentMin * 60_000_000L,
+                bitrate() * 1_000_000, prefs.segmentMin * 60_000_000L,
                 0, this,
             )
         } catch (e: Throwable) {
@@ -374,7 +446,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
 
     private fun refreshUsage() {
         val cap = prefs.capGb * 1_000_000_000L
-        val reserve = 2L * prefs.bitrateMbps * 1_000_000L / 8 * prefs.segmentMin * 60
+        val reserve = 2L * bitrate() * 1_000_000L / 8 * prefs.segmentMin * 60
         val current = segName
         io.execute {
             usage = Storage.enforce(this, cap, reserve, 1_000_000_000L, current)
@@ -455,7 +527,8 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         appendLine("Töltő: ${if (powerOn) "csatlakoztatva" else "nincs"}" +
             when (m) { true -> " (kézzel indítva)"; false -> " (kézzel leállítva)"; null -> "" })
         cfg?.let { c ->
-            appendLine("Kamera ${c.id}: ${c.videoSize.width}x${c.videoSize.height}, 30 fps, ${c.codecName}, ${prefs.bitrateMbps} Mbps")
+            appendLine("Kamera ${c.id}${if (c.back == 1) " (ultraszéles)" else ""}: ${c.videoSize.width}x${c.videoSize.height}, 30 fps, ${c.codecName}, ${bitrate()} Mbps" +
+                (if (c.ois) ", optikai stabilizálás" else "") + (if (thermalLow) " – MELEGEDÉS MIATT CSÖKKENTVE" else ""))
         }
         if (encoder != null) {
             val sec = (SystemClock.elapsedRealtime() - recStartMs) / 1000

@@ -16,7 +16,13 @@ class Prefs(ctx: Context) {
     /** Utófelvétel a töltő leválasztása után (a fix 5 mp-en felül), másodperc. */
     var postRecordSec: Int get() = int("post", 30); set(v) = put("post", v)
     /** Videó bitráta, Mbps. */
-    var bitrateMbps: Int get() = int("br", 20); set(v) = put("br", v)
+    var bitrateMbps: Int get() = int("br2", 0); set(v) = put("br2", v)
+    /** Kamera: 0 = fő (széles), 1 = ultraszéles. */
+    var camera: Int get() = int("cam", 0); set(v) = put("cam", v)
+    /** Felbontás: 0 = legnagyobb (4K), 1 = 1080p. */
+    var res: Int get() = int("res", 0); set(v) = put("res", v)
+    /** 1 = melegedéskor magától 1080p-re vált. */
+    var thermal: Int get() = int("therm", 1); set(v) = put("therm", v)
     /** Cél záridő: 1/x s. */
     var shutterDen: Int get() = int("sh", 100); set(v) = put("sh", v)
     /** Leghosszabb engedett záridő sötétben: 1/x s. */

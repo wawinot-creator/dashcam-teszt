@@ -42,7 +42,15 @@ class Encoder(
             f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            // Állandó bitráta, ha a kódoló tudja (pl. a Samsung Exynos csak változót ismer).
+            val cbrOk = try {
+                codec.codecInfo.getCapabilitiesForType(mime).encoderCapabilities
+                    .isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            } catch (_: Throwable) { false }
+            f.setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                if (cbrOk) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            )
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             inputSurface = codec.createInputSurface()
         } catch (e: Throwable) {
