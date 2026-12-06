@@ -852,8 +852,12 @@ class MainActivity : Activity() {
                 s.rec.start()
                 s.started = true
             }
-            say("  felvétel fut ($seconds mp)…")
-            delay(seconds * 1000L)
+            // Minden fájl férjen bele a 30 MB-os feltöltési korlátba (28 MB-ra számolva,
+            // mert a kódoló kicsit túllőhet): nagy bitrátánál rövidebb felvétel.
+            val maxBr = streams.maxOfOrNull { it.bitrate } ?: 1
+            val sec = minOf(seconds.toDouble(), maxOf(3.0, MAX_FILE_BYTES * 8.0 / maxBr))
+            say("  felvétel fut (${fmt("%.1f", sec)} mp, max. ~28 MB/fájl)…")
+            delay((sec * 1000).toLong())
             for (s in streams) {
                 try {
                     s.rec.stop()
@@ -907,7 +911,7 @@ class MainActivity : Activity() {
 
         val hevc = spec.mime == MediaFormat.MIMETYPE_VIDEO_HEVC
         val pixelsPerSec = spec.size.width.toDouble() * spec.size.height * spec.fps
-        var br = spec.bitrate ?: (pixelsPerSec * (if (hevc) 0.22 else 0.33)).toInt().coerceIn(8_000_000, 100_000_000)
+        var br = spec.bitrate ?: (pixelsPerSec * (if (hevc) 0.11 else 0.17)).toInt().coerceIn(8_000_000, 100_000_000)
         val encMax = maxBitrate(spec.mime)
         if (encMax in 1 until br) br = encMax
         s.bitrate = br
@@ -1246,6 +1250,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAM = 1
+        /** Egy tesztfájl legnagyobb mérete (a 30 MB-os feltöltési korlát alatt). */
+        private const val MAX_FILE_BYTES = 28_000_000L
     }
 }
 
