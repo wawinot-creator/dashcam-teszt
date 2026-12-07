@@ -981,6 +981,8 @@ class MainActivity : Activity() {
                     val codec = if (s.spec.mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
                     say("    ✔ $label: OK – ${w}x$h, ${fmt("%.1f", dur / 1000.0)} s, $realFps fps, $codec, mért $realBr Mbps, ${fmt("%.1f", bytes / 1e6)} MB")
                     say("      fájl: Movies/DashcamTeszt/${s.fileName}")
+                    val pics = saveStills(mmr, dur, s.fileName.removeSuffix(".mp4"))
+                    if (pics > 0) say("      + $pics állókép: Pictures/DashcamTeszt (könnyen elküldhető)")
                     "${w}x$h $codec $realFps fps"
                 }
             } finally {
@@ -990,6 +992,31 @@ class MainActivity : Activity() {
             say("    ✘ $label: a fájl ellenőrzése nem sikerült: ${errText(e)}")
             null
         }
+    }
+
+    /** Két teljes felbontású JPEG a videóból (40% és 80%-nál), a könnyű megosztáshoz. */
+    private fun saveStills(mmr: MediaMetadataRetriever, durMs: Long, base: String): Int {
+        var n = 0
+        for ((k, f) in listOf(0.4, 0.8).withIndex()) {
+            try {
+                val bmp = mmr.getFrameAtTime((durMs * 1000 * f).toLong(), MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+                try {
+                    val v = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "${base}_kep${k + 1}.jpg")
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DashcamTeszt")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: continue
+                    val ok = contentResolver.openOutputStream(uri)?.use {
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it)
+                    } == true
+                    if (ok) n++ else contentResolver.delete(uri, null, null)
+                } finally {
+                    bmp.recycle()
+                }
+            } catch (_: Throwable) {}
+        }
+        return n
     }
 
     private suspend fun openCamera(id: String, errs: MutableList<String>): CameraDevice =
