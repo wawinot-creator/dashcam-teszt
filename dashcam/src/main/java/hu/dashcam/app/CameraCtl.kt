@@ -187,9 +187,16 @@ class CameraCtl(
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
             outs.forEach { b.addTarget(it) }
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-            if (cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+            if (prefs.focusFix == 1 && cfg.minFocusDiopter > 0f && cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_OFF)) {
+                // Fix fókusz kb. 5 m-re: így kb. 2,5 m-től a végtelenig éles, és az autofókusz
+                // nem „vadászik” éjjel, és nem áll rá a szélvédőn lévő koszra, esőcseppre.
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0.2f.coerceAtMost(cfg.minFocusDiopter))
+            } else if (cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             }
+            // Minőségi zajszűrés, ha a kamera 30 fps mellett is tudja (S21: igen).
+            if (cfg.nrHq) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             // Optikai stabilizálás (ha van): éjjel kevesebb rázkódásos elmosódás, nem vág a képből.
             if (cfg.ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)

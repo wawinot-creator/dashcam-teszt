@@ -29,6 +29,8 @@ class Prefs(ctx: Context) {
     var maxShutterDen: Int get() = int("shmax2", 100); set(v) = put("shmax2", v)
     /** Éjszakai célfényerő (0–255 átlag); nappal 110. Kisebb = sötétebb, de kevésbé beégő kép. */
     var nightTarget: Int get() = int("night", 85); set(v) = put("night", v)
+    /** 1 = fix fókusz (kb. 5 m), 0 = folyamatos autofókusz. */
+    var focusFix: Int get() = int("ffix", 1); set(v) = put("ffix", v)
     /** 1 = villogásmentes záridő (10 ms többszörösei) LED/lámpafénynél. */
     var antiFlicker: Int get() = int("flick", 1); set(v) = put("flick", v)
     /** 1 = csúcsfény-védelem (fényszórók, rendszám ne égjen ki). */

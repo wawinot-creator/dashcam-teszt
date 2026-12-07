@@ -269,6 +269,10 @@ class DashActivity : Activity() {
                 prefs.res = it
                 Dash.service?.reconfigureCamera()
             }),
+            Opt("Fókusz", listOf(1, 0), { if (it == 1) "fix (2,5 m – végtelen)" else "automata" }, { prefs.focusFix }, {
+                prefs.focusFix = it
+                Dash.service?.reconfigureCamera()
+            }),
             Opt("Melegedésnél 1080p-re vált", listOf(1, 0), { if (it == 1) "igen" else "nem" }, { prefs.thermal }, { prefs.thermal = it }),
             Opt("Bitráta", listOf(0, 16, 20, 24, 30, 40, 50, 60), { if (it == 0) "auto" else "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
             Opt("Villogásmentes záridő (LED)", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.antiFlicker }, { prefs.antiFlicker = it }),

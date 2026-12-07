@@ -30,6 +30,9 @@ class CamConfig(
     val evRange: Range<Int>?,
     val ois: Boolean,
     val back: Int,
+    /** Legközelebbi élesség dioptriában (0 = fix fókuszú kamera). */
+    val minFocusDiopter: Float,
+    val nrHq: Boolean,
 ) {
     val codecName get() = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
 
@@ -97,6 +100,9 @@ class CamConfig(
                 evRange = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE),
                 ois = (ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)).contains(1),
                 back = backs.indexOf(id),
+                minFocusDiopter = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+                nrHq = (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0))
+                    .contains(CameraCharacteristics.NOISE_REDUCTION_MODE_HIGH_QUALITY),
             )
         }
     }
