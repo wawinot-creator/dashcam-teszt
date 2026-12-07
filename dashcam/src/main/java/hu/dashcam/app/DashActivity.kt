@@ -51,11 +51,15 @@ class DashActivity : Activity() {
     private var keepOn = false
     private lateinit var ovTime: TextView
     private lateinit var ovSpeed: TextView
+    private lateinit var hud: FrameLayout
+    private lateinit var hudText: TextView
+    private var lastTouchMs = android.os.SystemClock.elapsedRealtime()
     private val ovFmt = SimpleDateFormat("yy.MM.dd. HH:mm:ss", Locale.US)
     private val ovTick = object : Runnable {
         override fun run() {
             ovTime.text = ovFmt.format(Date())
             ovSpeed.text = Dash.service?.speedText() ?: "-- km/h"
+            if (hud.visibility == View.VISIBLE) hudText.text = "● REC   ${ovTime.text}   ${ovSpeed.text}\n(érintsd meg a képernyőt)"
             main.postDelayed(this, 250)
         }
     }
@@ -237,7 +241,22 @@ class DashActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { addView(col) }
         root.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        setContentView(root)
+        // Sötét „HUD” felvétel közben: fekete képernyő, minimális fényerő, kevés szöveg.
+        hud = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
+        hudText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.rgb(90, 90, 90))
+            gravity = Gravity.CENTER
+        }
+        hud.addView(hudText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val outer = FrameLayout(this)
+        outer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        outer.addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(outer)
 
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = syncPreview()
@@ -273,12 +292,13 @@ class DashActivity : Activity() {
                 prefs.focusFix = it
                 Dash.service?.reconfigureCamera()
             }),
+            Opt("Sötét képernyő felvétel közben", listOf(1, 0), { if (it == 1) "igen (15 mp után)" else "nem" }, { prefs.dimHud }, { prefs.dimHud = it }),
             Opt("Melegedésnél 1080p-re vált", listOf(1, 0), { if (it == 1) "igen" else "nem" }, { prefs.thermal }, { prefs.thermal = it }),
             Opt("Bitráta", listOf(0, 16, 20, 24, 30, 40, 50, 60), { if (it == 0) "auto" else "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
             Opt("Villogásmentes záridő (LED)", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.antiFlicker }, { prefs.antiFlicker = it }),
             Opt("Záridő (1/100 = villogásmentes)", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
             Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
-            Opt("Legnagyobb ISO", listOf(800, 1600, 3200, 4000), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
+            Opt("Legnagyobb ISO", listOf(800, 1200, 1600, 2500, 3200), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
             Opt("Éjszakai fényerő", listOf(70, 85, 100, 110), { "$it" }, { prefs.nightTarget }, { prefs.nightTarget = it }),
             Opt("Csúcsfény-védelem", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.highlight }, { prefs.highlight = it }),
             Opt("Fényerő-korrekció", listOf(-10, -5, 0, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, { prefs.evTenths = it }),
@@ -318,6 +338,23 @@ class DashActivity : Activity() {
         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
     }
 
+    private fun setHud(on: Boolean) {
+        if ((hud.visibility == View.VISIBLE) == on) return
+        hud.visibility = if (on) View.VISIBLE else View.GONE
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        lastTouchMs = android.os.SystemClock.elapsedRealtime()
+        if (hud.visibility == View.VISIBLE) {
+            setHud(false)
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun refresh() {
         val svc = Dash.service
         // Felvétel közben a képernyő ébren marad; utána a rendszer időkorlátja érvényes.
@@ -327,6 +364,8 @@ class DashActivity : Activity() {
             if (rec) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        val idle = android.os.SystemClock.elapsedRealtime() - lastTouchMs > 15_000
+        setHud(rec && idle && prefs.dimHud == 1)
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val overlay = Settings.canDrawOverlays(this)
         status.text = buildString {

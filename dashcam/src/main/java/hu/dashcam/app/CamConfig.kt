@@ -60,7 +60,12 @@ class CamConfig(
 
             var video: Size? = null
             var mime = MediaFormat.MIMETYPE_VIDEO_HEVC
-            for (s in map.getOutputSizes(MediaRecorder::class.java).sortedByDescending { it.width.toLong() * it.height }) {
+            // 16:9 méretek előre (a négyzetes 3024x3024 vagy a 4:3 1920x1440 felülről-alulról levágja az utat),
+            // azon belül a legnagyobb. Ha nincs 16:9, bármilyen méret jöhet.
+            fun is169(s: Size) = abs(s.width.toDouble() / s.height - 16.0 / 9) < 0.02
+            val all = map.getOutputSizes(MediaRecorder::class.java)
+                .sortedWith(compareByDescending<Size> { is169(it) }.thenByDescending { it.width.toLong() * it.height })
+            for (s in all) {
                 if (s.width > maxWidth || fps(s) < 29.5) continue
                 if (supports(MediaFormat.MIMETYPE_VIDEO_HEVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_HEVC; break }
                 if (supports(MediaFormat.MIMETYPE_VIDEO_AVC, s)) { video = s; mime = MediaFormat.MIMETYPE_VIDEO_AVC; break }

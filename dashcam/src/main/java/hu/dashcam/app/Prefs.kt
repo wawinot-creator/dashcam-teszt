@@ -31,12 +31,14 @@ class Prefs(ctx: Context) {
     var nightTarget: Int get() = int("night", 85); set(v) = put("night", v)
     /** 1 = fix fókusz (kb. 5 m), 0 = folyamatos autofókusz. */
     var focusFix: Int get() = int("ffix", 1); set(v) = put("ffix", v)
+    /** 1 = felvétel közben 15 mp után sötét képernyő (kevesebb hő); érintésre visszajön. */
+    var dimHud: Int get() = int("hud", 1); set(v) = put("hud", v)
     /** 1 = villogásmentes záridő (10 ms többszörösei) LED/lámpafénynél. */
     var antiFlicker: Int get() = int("flick", 1); set(v) = put("flick", v)
     /** 1 = csúcsfény-védelem (fényszórók, rendszám ne égjen ki). */
     var highlight: Int get() = int("hl", 1); set(v) = put("hl", v)
     /** Legnagyobb ISO. */
-    var maxIso: Int get() = int("iso", 3200); set(v) = put("iso", v)
+    var maxIso: Int get() = int("iso2", 1600); set(v) = put("iso2", v)
     /** Fényerő-korrekció tized EV-ben. */
     var evTenths: Int get() = int("ev", 0); set(v) = put("ev", v)
     /** 1 = kép elforgatása 180°-kal (fejjel lefelé rögzített telefon). */

@@ -56,6 +56,8 @@ class CameraCtl(
     private var expNs = 1_000_000_000L / prefs.shutterDen
     private var iso = 400
     private var luma = 0
+    private var smMean = -1.0
+    private var smHot = 0.0
     private var frames = 0
     private var images = 0
     private val reader: ImageReader? = cfg.yuvSize?.let {
@@ -188,15 +190,18 @@ class CameraCtl(
             outs.forEach { b.addTarget(it) }
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             if (prefs.focusFix == 1 && cfg.minFocusDiopter > 0f && cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_OFF)) {
-                // Fix fókusz kb. 5 m-re: így kb. 2,5 m-től a végtelenig éles, és az autofókusz
+                // Fix fókusz kb. 8 m-re (hiperfokális): kb. 3,5 m-től a végtelenig éles, és az autofókusz
                 // nem „vadászik” éjjel, és nem áll rá a szélvédőn lévő koszra, esőcseppre.
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0.2f.coerceAtMost(cfg.minFocusDiopter))
+                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0.12f.coerceAtMost(cfg.minFocusDiopter))
             } else if (cfg.afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             }
-            // Minőségi zajszűrés, ha a kamera 30 fps mellett is tudja (S21: igen).
-            if (cfg.nrHq) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            // Gyors zajszűrés és élesítés: a minőségi mód a tesztben nem látszott jobbnak, viszont
+            // több hőt termel; az erős élesítés pedig fényudvart rajzol a rendszám betűi köré.
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+            b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
+            cfg.fpsRange30?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
             // Optikai stabilizálás (ha van): éjjel kevesebb rázkódásos elmosódás, nem vág a képből.
             if (cfg.ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
@@ -278,7 +283,10 @@ class CameraCtl(
         if (n == 0) return
         val mean = sum.toDouble() / n
         luma = mean.roundToInt()
-        if (manual) adjust(mean, hot.toDouble() / n)
+        // Simítás (kb. 1 mp): egy-egy elhaladó lámpa vagy szembejövő fényszóró ne rángassa az expozíciót.
+        smMean = if (smMean < 0) mean else smMean + 0.25 * (mean - smMean)
+        smHot = smHot + 0.25 * (hot.toDouble() / n - smHot)
+        if (manual) adjust(smMean, smHot)
     }
 
     private fun adjust(mean: Double, hotFrac: Double) {

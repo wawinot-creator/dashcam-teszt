@@ -304,7 +304,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         return when {
             w >= 3000 -> 40
             w > 1920 -> 24
-            else -> 16
+            else -> 20
         }
     }
 
