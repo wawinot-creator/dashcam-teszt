@@ -38,7 +38,10 @@ class Prefs(ctx: Context) {
     /** 1 = csúcsfény-védelem (fényszórók, rendszám ne égjen ki). */
     var highlight: Int get() = int("hl", 1); set(v) = put("hl", v)
     /** Legnagyobb ISO. */
-    var maxIso: Int get() = int("iso2", 1600); set(v) = put("iso2", v)
+    /** Legnagyobb ISO; 0 = automatikus (optikai stabilizátoros, jobb kamerán 1600, egyébként 3200). */
+    var maxIso: Int get() = int("iso3", 0); set(v) = put("iso3", v)
+    /** A zoom gomb nagyítása tizedekben (20 = 2×). */
+    var zoomTenths: Int get() = int("zoom", 20); set(v) = put("zoom", v)
     /** Fényerő-korrekció tized EV-ben. */
     var evTenths: Int get() = int("ev", 0); set(v) = put("ev", v)
     /** 1 = kép elforgatása 180°-kal (fejjel lefelé rögzített telefon). */

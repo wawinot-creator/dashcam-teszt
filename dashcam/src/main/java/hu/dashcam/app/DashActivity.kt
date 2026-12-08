@@ -52,6 +52,33 @@ class DashActivity : Activity() {
     private lateinit var ovTime: TextView
     private lateinit var ovSpeed: TextView
     private lateinit var hud: FrameLayout
+    private lateinit var zoomBtn: Button
+    private lateinit var hudZoomBtn: Button
+
+    /** Nagy, könnyen eltalálható zoom gomb (félig átlátszó). */
+    private fun zoomButton() = Button(this).apply {
+        isAllCaps = false
+        textSize = 20f
+        setTextColor(Color.WHITE)
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.argb(110, 0, 0, 0))
+            setStroke(dp(2), Color.argb(200, 255, 255, 255))
+        }
+        setOnClickListener {
+            // A sötét képernyőn zoomolás után sötét marad (éjjel ne vakítson).
+            if (hud.visibility != View.VISIBLE) lastTouchMs = android.os.SystemClock.elapsedRealtime()
+            Dash.service?.toggleZoom()
+            updateZoomButtons()
+        }
+    }
+
+    private fun updateZoomButtons() {
+        val s = Dash.service
+        val t = if (s?.zoomed == true) "◀ VISSZA 1×" else "🔍 ZOOM ${s?.zoomLabel() ?: ""}"
+        zoomBtn.text = t
+        hudZoomBtn.text = t
+    }
     private lateinit var hudText: TextView
     private var lastTouchMs = android.os.SystemClock.elapsedRealtime()
     private val ovFmt = SimpleDateFormat("yy.MM.dd. HH:mm:ss", Locale.US)
@@ -204,6 +231,8 @@ class DashActivity : Activity() {
         }
         ovTime = label(Gravity.START)
         ovSpeed = label(Gravity.END)
+        zoomBtn = zoomButton()
+        inner.addView(zoomBtn, FrameLayout.LayoutParams(dp(170), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
         frame.addView(inner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         root.addView(frame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.5f))
@@ -253,6 +282,13 @@ class DashActivity : Activity() {
         }
         hud.addView(hudText, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        // A sötét képernyőn is ott a zoom gomb (fent középen); máshol érintve visszajön a kép.
+        hudZoomBtn = zoomButton()
+        hud.addView(hudZoomBtn, FrameLayout.LayoutParams(dp(220), dp(72), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
+        hud.setOnClickListener {
+            lastTouchMs = android.os.SystemClock.elapsedRealtime()
+            setHud(false)
+        }
         val outer = FrameLayout(this)
         outer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         outer.addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -298,7 +334,12 @@ class DashActivity : Activity() {
             Opt("Villogásmentes záridő (LED)", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.antiFlicker }, { prefs.antiFlicker = it }),
             Opt("Záridő (1/100 = villogásmentes)", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
             Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
-            Opt("Legnagyobb ISO", listOf(800, 1200, 1600, 2500, 3200), { "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
+            Opt("Zoom gomb nagyítása", listOf(15, 20, 25, 30, 40), { "${it / 10.0}×" }, { prefs.zoomTenths }, {
+                prefs.zoomTenths = it
+                val s = Dash.service
+                if (s != null && s.zoomed) { s.toggleZoom(); s.toggleZoom() }
+            }),
+            Opt("Legnagyobb ISO", listOf(0, 800, 1200, 1600, 2500, 3200), { if (it == 0) "auto" else "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
             Opt("Éjszakai fényerő", listOf(70, 85, 100, 110), { "$it" }, { prefs.nightTarget }, { prefs.nightTarget = it }),
             Opt("Csúcsfény-védelem", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.highlight }, { prefs.highlight = it }),
             Opt("Fényerő-korrekció", listOf(-10, -5, 0, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, { prefs.evTenths = it }),
@@ -347,11 +388,7 @@ class DashActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        lastTouchMs = android.os.SystemClock.elapsedRealtime()
-        if (hud.visibility == View.VISIBLE) {
-            setHud(false)
-            return true
-        }
+        if (hud.visibility != View.VISIBLE) lastTouchMs = android.os.SystemClock.elapsedRealtime()
         return super.dispatchTouchEvent(ev)
     }
 
@@ -366,6 +403,7 @@ class DashActivity : Activity() {
         }
         val idle = android.os.SystemClock.elapsedRealtime() - lastTouchMs > 15_000
         setHud(rec && idle && prefs.dimHud == 1)
+        updateZoomButtons()
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val overlay = Settings.canDrawOverlays(this)
         status.text = buildString {

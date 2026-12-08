@@ -265,7 +265,31 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
     }
 
     /** A videóra írt szöveg: (dátum+idő, sebesség). A GL-szálról hívódik. */
-    private fun overlayText(): Pair<String, String> = overlayFmt.format(Date()) to speedText()
+    private fun overlayText(): Pair<String, String> =
+        (overlayFmt.format(Date()) + if (zoomed) "  ZOOM ${zoomLabel()}" else "") to speedText()
+
+    // ------------------------------------------------------------ zoom
+
+    @Volatile var zoomed = false
+        private set
+
+    fun zoomLabel(): String {
+        val z = prefs.zoomTenths.coerceAtMost(((cfg?.zoomMax ?: 1f) * 10).toInt())
+        return if (z % 10 == 0) "${z / 10}×" else "${z / 10},${z % 10}×"
+    }
+
+    /** Zoom be/ki (a felvétel megszakítás nélkül folytatódik). */
+    fun toggleZoom(): Boolean {
+        zoomed = !zoomed
+        applyZoomState()
+        return zoomed
+    }
+
+    private fun applyZoomState() {
+        val c = cam ?: return
+        val z = if (zoomed) prefs.zoomTenths / 10f else 1f
+        camHandler.post { c.setZoom(z) }
+    }
 
     /** Sebesség szövegként (pl. "87 km/h"); "-- km/h", ha nincs friss GPS-adat. */
     fun speedText(): String {
@@ -313,6 +337,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
             val c = CamConfig.pick(this, prefs.camera, maxWidth())
             cfg = c
             cam = CameraCtl(this, c, prefs, camHandler, this)
+            applyZoomState()
         } catch (e: Throwable) {
             cfg = null
             cam = null

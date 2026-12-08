@@ -33,6 +33,9 @@ class CamConfig(
     /** Legközelebbi élesség dioptriában (0 = fix fókuszú kamera). */
     val minFocusDiopter: Float,
     val nrHq: Boolean,
+    /** Digitális zoom: legnagyobb arány, és a teljes képterület (régi Androidhoz). */
+    val zoomMax: Float,
+    val activeArray: android.graphics.Rect?,
 ) {
     val codecName get() = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
 
@@ -62,7 +65,8 @@ class CamConfig(
             var mime = MediaFormat.MIMETYPE_VIDEO_HEVC
             // 16:9 méretek előre (a négyzetes 3024x3024 vagy a 4:3 1920x1440 felülről-alulról levágja az utat),
             // azon belül a legnagyobb. Ha nincs 16:9, bármilyen méret jöhet.
-            fun is169(s: Size) = abs(s.width.toDouble() / s.height - 16.0 / 9) < 0.02
+            // Széles (legalább 16:9) méretek előre; a négyzetes/4:3 levágná az út két oldalát.
+            fun is169(s: Size) = s.width.toDouble() / s.height > 1.7
             val all = map.getOutputSizes(MediaRecorder::class.java)
                 .sortedWith(compareByDescending<Size> { is169(it) }.thenByDescending { it.width.toLong() * it.height })
             for (s in all) {
@@ -106,6 +110,9 @@ class CamConfig(
                 ois = (ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)).contains(1),
                 back = backs.indexOf(id),
                 minFocusDiopter = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+                zoomMax = (if (android.os.Build.VERSION.SDK_INT >= 30) ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper else null)
+                    ?: ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f,
+                activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
                 nrHq = (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0))
                     .contains(CameraCharacteristics.NOISE_REDUCTION_MODE_HIGH_QUALITY),
             )

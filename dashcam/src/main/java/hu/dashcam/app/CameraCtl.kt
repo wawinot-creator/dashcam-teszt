@@ -208,10 +208,36 @@ class CameraCtl(
             // Elektronikus stabilizálás ki: vágna a képből, és a mozgó tárgyakat elkenheti.
             b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             builder = b
+            applyZoom(b)
             applyExposure(b)
             s.setRepeatingRequest(b.build(), captureCb, handler)
         } catch (e: Throwable) {
             cb.onCameraError("képfolyam indítása: ${e.message}")
+        }
+    }
+
+    /** Digitális nagyítás (1 = nincs). A felvétel közben is kiesés nélkül állítható. */
+    var zoom = 1f
+        private set
+
+    fun setZoom(z: Float) {
+        zoom = z.coerceIn(1f, max(1f, cfg.zoomMax))
+        val b = builder ?: return
+        val s = session ?: return
+        applyZoom(b)
+        try { s.setRepeatingRequest(b.build(), captureCb, handler) } catch (_: Throwable) {}
+    }
+
+    private fun applyZoom(b: CaptureRequest.Builder) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        } else {
+            val a = cfg.activeArray ?: return
+            val w = (a.width() / zoom).toInt()
+            val h = (a.height() / zoom).toInt()
+            val l = a.left + (a.width() - w) / 2
+            val t = a.top + (a.height() - h) / 2
+            b.set(CaptureRequest.SCALER_CROP_REGION, android.graphics.Rect(l, t, l + w, t + h))
         }
     }
 
@@ -291,7 +317,8 @@ class CameraCtl(
 
     private fun adjust(mean: Double, hotFrac: Double) {
         val tgtExp = 1e9 / prefs.shutterDen
-        val maxIso = min(prefs.maxIso, cfg.isoMax).toDouble()
+        val prefIso = prefs.maxIso.takeIf { it > 0 } ?: if (cfg.ois) 1600 else 3200
+        val maxIso = min(prefIso, cfg.isoMax).toDouble()
 
         // Célfényerő: nappal 110; ahogy sötétedik (az ISO a maximum felé jár),
         // fokozatosan az éjszakai célértékre csökken – így éjjel kevésbé égnek ki
