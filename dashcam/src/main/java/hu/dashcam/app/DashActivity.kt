@@ -58,7 +58,10 @@ class DashActivity : Activity() {
     /** Nagy, könnyen eltalálható zoom gomb (félig átlátszó). */
     private fun zoomButton() = Button(this).apply {
         isAllCaps = false
-        textSize = 20f
+        isSingleLine = true
+        maxLines = 1
+        setPadding(0, 0, 0, 0)
+        textSize = 22f
         setTextColor(Color.WHITE)
         background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
@@ -75,7 +78,7 @@ class DashActivity : Activity() {
 
     private fun updateZoomButtons() {
         val s = Dash.service
-        val t = if (s?.zoomed == true) "◀ VISSZA 1×" else "🔍 ZOOM ${s?.zoomLabel() ?: ""}"
+        val t = if (s?.zoomed == true) "◀ 1×" else "🔍 ${s?.zoomLabel() ?: ""}"
         zoomBtn.text = t
         hudZoomBtn.text = t
     }
@@ -232,7 +235,7 @@ class DashActivity : Activity() {
         ovTime = label(Gravity.START)
         ovSpeed = label(Gravity.END)
         zoomBtn = zoomButton()
-        inner.addView(zoomBtn, FrameLayout.LayoutParams(dp(170), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
+        inner.addView(zoomBtn, FrameLayout.LayoutParams(dp(130), dp(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         frame.addView(inner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         root.addView(frame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.5f))
@@ -284,7 +287,7 @@ class DashActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         // A sötét képernyőn is ott a zoom gomb (fent középen); máshol érintve visszajön a kép.
         hudZoomBtn = zoomButton()
-        hud.addView(hudZoomBtn, FrameLayout.LayoutParams(dp(220), dp(72), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
+        hud.addView(hudZoomBtn, FrameLayout.LayoutParams(dp(160), dp(72), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
         hud.setOnClickListener {
             lastTouchMs = android.os.SystemClock.elapsedRealtime()
             setHud(false)

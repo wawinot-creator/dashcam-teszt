@@ -1,0 +1,26 @@
+# Tervek / megbeszélés alatt (nincs még megépítve)
+
+Ez az ág NEM indít buildet (csak a `main` épít).
+
+## Piszkozat a kódban (ezen az ágon)
+- km/h a videón a dátum mellé, egy sorban (RecorderService.overlayText)
+- zoom gomb átalakítása (rövidebb felirat, lent középen) – a felhasználó szerint a zoom gomb elhagyható
+
+## Megbeszélés alatt
+- Minőségi fokozatok gombokkal (S21, 40 GB keret):
+  - Takarékos: Full HD, 8 Mbit/s (~120 MB/2 perc)
+  - Közepes: Full HD, 12 Mbit/s (~180 MB/2 perc)
+  - Magas: 4K, 40 Mbit/s (a mostani) – vagy 4K 24 Mbit/s
+  - Ultra: 4K, 55 Mbit/s (az S21 saját appnak nem ad 60 fps-t és 8K-t)
+  - Váltáskor ~1–2 mp kiesés; a többi beállítás (záridő, éjszakai fényerő stb.) marad, a részletesek "Haladó" alá
+- km/h a videón: be/ki kapcsoló és/vagy külön feliratfájl (.srt) – még nincs döntés
+- Szembesütő nap / kiégés: fénymérés az út felől (alsó rész, középre súlyozva), csúcsfény-védelem javítása (nappali pulzálás)
+- Ultraszéles gomb: egyelőre nem kell
+
+## Nyitott kérdések a felhasználónak
+1. Fokozatok: 8/12/40/55, vagy Magas = 4K 24, Ultra = 4K 40?
+2. Négy gomb egymás mellett, vagy egy gomb, ami lépked?
+3. Takarékos módban azonnal sötét képernyő?
+4. 40 GB keret marad? (S21-en kevés szabad hely volt)
+5. km/h döntés
+6. Melyik build van az S21-en?

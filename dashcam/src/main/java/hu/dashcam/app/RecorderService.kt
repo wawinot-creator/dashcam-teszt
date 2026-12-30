@@ -264,9 +264,9 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
         speedKmh = -1
     }
 
-    /** A videóra írt szöveg: (dátum+idő, sebesség). A GL-szálról hívódik. */
+    /** A videóra írt szöveg egy sorban, bal felül: dátum+idő, sebesség (+zoom). A GL-szálról hívódik. */
     private fun overlayText(): Pair<String, String> =
-        (overlayFmt.format(Date()) + if (zoomed) "  ZOOM ${zoomLabel()}" else "") to speedText()
+        (overlayFmt.format(Date()) + "   " + speedText() + if (zoomed) "   ZOOM ${zoomLabel()}" else "") to ""
 
     // ------------------------------------------------------------ zoom
 
