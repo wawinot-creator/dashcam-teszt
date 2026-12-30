@@ -24,3 +24,9 @@ Ez az ág NEM indít buildet (csak a `main` épít).
 4. 40 GB keret marad? (S21-en kevés szabad hely volt)
 5. km/h döntés
 6. Melyik build van az S21-en?
+
+## Éjszakai fényerő / kiégő rendszámok (felhasználói visszajelzés)
+- Este -1 EV és max ISO 2500 kell, mégis kicsit kiégnek a táblák; finomabb EV-lépés kellene (pl. -1,2)
+- Ötletek: finomabb EV lista; az "Éjszakai fényerő" listát lejjebb (40/50/60), hogy nappal ne sötétedjen;
+  éjszakai rendszám-védelem (kis fényes foltokra érzékeny, lassú visszaengedés);
+  tónusgörbe, ami a csúcsfényeket lágyan összenyomja (tesztelni kell az S21-en)
