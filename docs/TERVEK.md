@@ -50,3 +50,11 @@ Ez az ág NEM indít buildet (csak a `main` épít).
 - A Galéria vágása újrakódolta őket ~11 Mbit/s-ra (mind pontosan ennyi) – mégis jól néznek ki → a "Közepes" Full HD ~12 Mbit/s reális
 - Közeli tábla éles, olvasható (AO·MG-491, IKX-420); kiégés csak közeli fehér autó alsó részén (lökhárító) a saját fényszórótól
 - Pulzálás nem látszik; a kép egyensúlya jó (út látszik, ég sötét). Fényes lámpák körül csillag = szélvédő
+
+## Döntések (2026-12-31, egy része hívásból, megerősítendő)
+- 40 GB keret marad; km/h marad a videón (hívásból)
+- 4 fokozat-gomb egymás mellett, oldalt, nem a képen (hívásból)
+- Bitráta: 8 kevés; legkisebb 12, ALAP ~16 (a mostani Full HD = beállított 20, a telefon ténylegesen ~16-ot ír), feljebb szép tájakhoz
+  Javaslat: Takarékos FHD ~12 | Normál (alap) FHD = mostani | Szép 4K 40 | Ultra 4K 55
+- Éjszakai mód: KÉZI GOMB (be/ki), nem automatikus: -1 EV + tónusgörbe (+ rögzített fehéregyensúly). Nappal semmi változás.
+- Nappal minden jó; egyedül a szembesütő nap: ötlet kell (képek jönnek)
