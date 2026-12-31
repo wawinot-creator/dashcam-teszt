@@ -32,3 +32,9 @@ Ez az ág NEM indít buildet (csak a `main` épít).
   tónusgörbe, ami a csúcsfényeket lágyan összenyomja (tesztelni kell az S21-en)
 - Válaszok: EV-t este kézzel -1-re, reggel 0-ra állítja (→ Éjszakai fényerő lista lejjebb, hogy ne kelljen);
   3200 ISO-n sok volt a zaj (→ S21-en 2500 marad a plafon); a tónusgörbe tetszik (→ kipróbálni)
+
+## Állóképek elemzése (2026-12-30 esti S21 felvételek, Full HD, ~242 MB/2 perc)
+- A km/h MÁR RAJTA VAN a videón (jobb felül); a Galéria "Részletek" nézete levágja a kép tetejét, ezért nem látszott
+- Rendszámok többsége olvasható (SZD-250, IKX-420, PJY-686); kiég: közeli fehér autó tábláján, saját fényszóróban
+- Szembejövő fényszóró: nagy csillag/köd – szélvédő (ablaktörlő-ívek, belső film), nem beállítás
+- Javaslat: tónusgörbe kapcsoló a beállításokban (ki / enyhe / erős), hogy egy úton össze lehessen hasonlítani
