@@ -30,3 +30,5 @@ Ez az ág NEM indít buildet (csak a `main` épít).
 - Ötletek: finomabb EV lista; az "Éjszakai fényerő" listát lejjebb (40/50/60), hogy nappal ne sötétedjen;
   éjszakai rendszám-védelem (kis fényes foltokra érzékeny, lassú visszaengedés);
   tónusgörbe, ami a csúcsfényeket lágyan összenyomja (tesztelni kell az S21-en)
+- Válaszok: EV-t este kézzel -1-re, reggel 0-ra állítja (→ Éjszakai fényerő lista lejjebb, hogy ne kelljen);
+  3200 ISO-n sok volt a zaj (→ S21-en 2500 marad a plafon); a tónusgörbe tetszik (→ kipróbálni)
