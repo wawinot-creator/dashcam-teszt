@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.TonemapCurve
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
@@ -16,6 +17,7 @@ import android.os.Handler
 import android.view.Surface
 import java.util.concurrent.Executor
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -60,6 +62,22 @@ class CameraCtl(
     private var smHot = 0.0
     private var frames = 0
     private var images = 0
+    /** A rögzítési sablon eredeti tónusgörbe-módja (ehhez tér vissza éjszakai mód nélkül). */
+    private var defaultTone: Int? = null
+
+    /** Éjszakai mód: fehéregyensúly éppen rögzítve (szembejövő fényszóró miatt). */
+    @Volatile var awbHeld = false
+        private set
+    private var awbCalm = 0
+
+    /** Szembefény-kompenzáció éppen aktív (nappal, erős napnál). */
+    @Volatile var backlightActive = false
+        private set
+    private var blEnter = 0
+    private var blExit = 0
+    private var smEx = -1.0
+
+    private fun night() = prefs.nightMode == 1
     private val reader: ImageReader? = cfg.yuvSize?.let {
         ImageReader.newInstance(it.width, it.height, ImageFormat.YUV_420_888, 3)
     }
@@ -208,7 +226,9 @@ class CameraCtl(
             // Elektronikus stabilizálás ki: vágna a képből, és a mozgó tárgyakat elkenheti.
             b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             builder = b
+            defaultTone = b.get(CaptureRequest.TONEMAP_MODE)
             applyZoom(b)
+            applyNight(b)
             applyExposure(b)
             s.setRepeatingRequest(b.build(), captureCb, handler)
         } catch (e: Throwable) {
@@ -241,6 +261,53 @@ class CameraCtl(
         }
     }
 
+    /** Éjszakai mód be/ki vagy beállítása változott: a képfolyam frissítése, felvétel kiesés nélkül. */
+    fun refresh() {
+        if (!night()) awbHeld = false
+        if (night()) backlightActive = false
+        push()
+    }
+
+    private fun push() {
+        val b = builder ?: return
+        val s = session ?: return
+        applyNight(b)
+        applyExposure(b)
+        try { s.setRepeatingRequest(b.build(), captureCb, handler) } catch (_: Throwable) {}
+    }
+
+    /** Tónusgörbe és fehéregyensúly-rögzítés az éjszakai módhoz. */
+    private fun applyNight(b: CaptureRequest.Builder) {
+        val tone = if (night()) prefs.nightTone else 0
+        if (tone > 0 && cfg.toneCurve && cfg.toneMaxPts >= 2) {
+            b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+            b.set(CaptureRequest.TONEMAP_CURVE, curve(tone, cfg.toneMaxPts))
+        } else {
+            defaultTone?.let { b.set(CaptureRequest.TONEMAP_MODE, it) }
+        }
+        b.set(CaptureRequest.CONTROL_AWB_LOCK, night() && prefs.nightAwb == 1 && awbHeld)
+    }
+
+    /**
+     * Tónusgörbe: a sötét és közepes részek (út) a megszokott módon, a legvilágosabbak
+     * (rendszám, fehér autó a fényszóróban) lágyan összenyomva, hogy ne fehéredjenek ki.
+     */
+    private fun curve(strength: Int, maxPts: Int): TonemapCurve {
+        val g = if (strength >= 2) 2.0 else 1.5
+        val k = 0.55
+        fun soft(t: Double) = if (t <= k) t else k + (1 - k) * (1 - exp(-(t - k) / (1 - k)))
+        val norm = soft(g)
+        fun srgb(v: Double) = if (v <= 0.0031308) 12.92 * v else 1.055 * v.pow(1 / 2.4) - 0.055
+        val n = min(maxPts, 48)
+        val pts = FloatArray(n * 2)
+        for (i in 0 until n) {
+            val x = (i.toDouble() / (n - 1)).pow(2.2)
+            pts[2 * i] = x.toFloat()
+            pts[2 * i + 1] = srgb(soft(g * x) / norm).coerceIn(0.0, 1.0).toFloat()
+        }
+        return TonemapCurve(pts, pts.copyOf(), pts.copyOf())
+    }
+
     private fun applyExposure(b: CaptureRequest.Builder) {
         if (manual) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -251,7 +318,8 @@ class CameraCtl(
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
             cfg.fpsRange30?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-            val ev = (prefs.evTenths / 10.0 * cfg.evStepsPerEv).roundToInt()
+            val evT = prefs.evTenths + if (night()) prefs.nightEvTenths else 0
+            val ev = (evT / 10.0 * cfg.evStepsPerEv).roundToInt()
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.evRange?.clamp(ev) ?: 0)
         }
     }
@@ -290,17 +358,23 @@ class CameraCtl(
         val h = img.height
         val r0 = if (prefs.flip == 1) 0 else h / 3
         val r1 = if (prefs.flip == 1) h * 2 / 3 else h
+        // Az alsó fél (az út) a beégett képpontok nélkül: szembefénynél ehhez igazodunk.
+        val e0 = if (prefs.flip == 1) 0 else h / 2
+        val e1 = if (prefs.flip == 1) h / 2 else h
         var sum = 0L
         var n = 0
         var hot = 0
+        var sumEx = 0L
+        var nEx = 0
         var y = r0
         while (y < r1) {
             val row = y * rs
+            val road = y in e0 until e1
             var x = 0
             while (x < w) {
                 val v = buf.get(row + x * ps).toInt() and 0xFF
                 sum += v
-                if (v >= 235) hot++
+                if (v >= 235) hot++ else if (road) { sumEx += v; nEx++ }
                 n++
                 x += 4
             }
@@ -308,11 +382,63 @@ class CameraCtl(
         }
         if (n == 0) return
         val mean = sum.toDouble() / n
+        val hotFrac = hot.toDouble() / n
+        val meanEx = if (nEx > 0) sumEx.toDouble() / nEx else mean
         luma = mean.roundToInt()
         // Simítás (kb. 1 mp): egy-egy elhaladó lámpa vagy szembejövő fényszóró ne rángassa az expozíciót.
         smMean = if (smMean < 0) mean else smMean + 0.25 * (mean - smMean)
-        smHot = smHot + 0.25 * (hot.toDouble() / n - smHot)
-        if (manual) adjust(smMean, smHot)
+        smHot = smHot + 0.25 * (hotFrac - smHot)
+        smEx = if (smEx < 0) meanEx else smEx + 0.25 * (meanEx - smEx)
+        nightAwb(hotFrac)
+        backlight(hotFrac, meanEx)
+        if (manual) adjust(if (backlightActive) smEx else smMean, smHot)
+    }
+
+    /**
+     * Éjszakai módban, amíg nagy fényes folt (szembejövő fényszóró) van a képen, a fehéregyensúly
+     * rögzítve marad, hogy a kék LED-fénytől ne színeződjön el az egész kép. Utána kb. 2 mp múlva enged.
+     */
+    private fun nightAwb(hotFrac: Double) {
+        val want = night() && prefs.nightAwb == 1
+        if (!want) {
+            if (awbHeld) { awbHeld = false; push() }
+            return
+        }
+        if (hotFrac > 0.004) {
+            awbCalm = 0
+            if (!awbHeld) { awbHeld = true; push() }
+        } else if (awbHeld && hotFrac < 0.002) {
+            if (++awbCalm >= 15) { awbHeld = false; push() }
+        }
+    }
+
+    /**
+     * Szembefény (nappal): ha a kép jelentős része kiégett ÉS az út közben sötét, akkor az
+     * expozíció az útra (a kiégett részek nélkül) igazodik – az ég inkább kiég, de az út látszik.
+     * Kb. 1 mp kell a bekapcsoláshoz, 2 mp nyugalom a kikapcsoláshoz, hogy ne ugráljon.
+     */
+    private fun backlight(hotFrac: Double, meanEx: Double) {
+        val day = iso.toDouble() * expNs / (1e9 / prefs.shutterDen) < 400.0
+        if (prefs.backlight != 1 || night() || !day) {
+            backlightActive = false
+            blEnter = 0
+            blExit = 0
+            return
+        }
+        if (!backlightActive) {
+            blEnter = if (hotFrac > 0.05 && meanEx < 66.0) blEnter + 1 else 0
+            if (blEnter >= 8) {
+                backlightActive = true
+                blExit = 0
+                smEx = meanEx
+            }
+        } else {
+            blExit = if (hotFrac < 0.03) blExit + 1 else 0
+            if (blExit >= 15) {
+                backlightActive = false
+                blEnter = 0
+            }
+        }
     }
 
     private fun adjust(mean: Double, hotFrac: Double) {
@@ -326,10 +452,12 @@ class CameraCtl(
         val dayIso = min(400.0, maxIso)
         val dark = ((ln(iso.toDouble() * expNs / tgtExp) - ln(dayIso)) / ln(maxIso / dayIso).coerceAtLeast(0.1))
             .coerceIn(0.0, 1.0)
-        var target = (110.0 + (prefs.nightTarget - 110.0) * dark) * 2.0.pow(prefs.evTenths / 10.0)
+        val evT = prefs.evTenths + if (night()) prefs.nightEvTenths else 0
+        var target = (110.0 + (prefs.nightTarget - 110.0) * dark) * 2.0.pow(evT / 10.0)
         // Csúcsfény-védelem: ha a mért részen sok a beégett képpont, sötétebb cél
-        // (legfeljebb 1 fényértékkel).
-        if (prefs.highlight == 1 && hotFrac > 0.01) {
+        // (legfeljebb 1 fényértékkel). Éjszakai módban a tónusgörbe védi a csúcsfényeket
+        // (így egy szembejövő fényszóró nem sötétíti el az egész képet), szembefénynél pedig épp az utat kell látni.
+        if (prefs.highlight == 1 && !night() && !backlightActive && hotFrac > 0.01) {
             target *= (1.0 - 12.0 * (hotFrac - 0.01)).coerceIn(0.5, 1.0)
         }
         var ratio = target / max(mean, 2.0)

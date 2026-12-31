@@ -52,32 +52,45 @@ class DashActivity : Activity() {
     private lateinit var ovTime: TextView
     private lateinit var ovSpeed: TextView
     private lateinit var hud: FrameLayout
-    private lateinit var zoomBtn: Button
-    private lateinit var hudZoomBtn: Button
+    private val presetBtns = mutableListOf<Button>()
+    private lateinit var nightBtn: Button
+    private lateinit var hudNightBtn: Button
 
-    /** Nagy, könnyen eltalálható zoom gomb (félig átlátszó). */
-    private fun zoomButton() = Button(this).apply {
+    private fun roundBg(fill: Int, stroke: Int) = android.graphics.drawable.GradientDrawable().apply {
+        cornerRadius = dp(12).toFloat()
+        setColor(fill)
+        setStroke(dp(2), stroke)
+    }
+
+    /** Nagy éjszakai gomb (be/ki). */
+    private fun nightButton() = Button(this).apply {
         isAllCaps = false
-        textSize = 20f
+        textSize = 18f
         setTextColor(Color.WHITE)
-        background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.argb(110, 0, 0, 0))
-            setStroke(dp(2), Color.argb(200, 255, 255, 255))
-        }
         setOnClickListener {
-            // A sötét képernyőn zoomolás után sötét marad (éjjel ne vakítson).
+            // A sötét képernyőn átkapcsolás után sötét marad (éjjel ne vakítson).
             if (hud.visibility != View.VISIBLE) lastTouchMs = android.os.SystemClock.elapsedRealtime()
-            Dash.service?.toggleZoom()
-            updateZoomButtons()
+            val s = Dash.service ?: return@setOnClickListener
+            s.setNight(!s.nightOn)
+            updateModeButtons()
         }
     }
 
-    private fun updateZoomButtons() {
+    private fun updateModeButtons() {
         val s = Dash.service
-        val t = if (s?.zoomed == true) "◀ VISSZA 1×" else "🔍 ZOOM ${s?.zoomLabel() ?: ""}"
-        zoomBtn.text = t
-        hudZoomBtn.text = t
+        val on = s?.nightOn == true
+        val off = SimpleDateFormat("H:mm", Locale.US).format(Date(prefs.nightOffAt))
+        for (b in listOf(nightBtn, hudNightBtn)) {
+            b.text = if (on) "🌙 ÉJSZAKAI MÓD: BE\n(kikapcsol $off-kor)" else "☀ Éjszakai mód: ki"
+            b.background = if (on) roundBg(Color.rgb(40, 50, 120), Color.rgb(150, 170, 255))
+            else roundBg(Color.rgb(40, 40, 40), Color.rgb(120, 120, 120))
+        }
+        hudNightBtn.setTextColor(if (on) Color.rgb(150, 160, 210) else Color.rgb(110, 110, 110))
+        val act = s?.activePreset() ?: -1
+        presetBtns.forEachIndexed { i, b ->
+            b.background = if (i == act) roundBg(Color.rgb(20, 110, 50), Color.rgb(120, 230, 150))
+            else roundBg(Color.rgb(40, 40, 40), Color.rgb(100, 100, 100))
+        }
     }
     private lateinit var hudText: TextView
     private var lastTouchMs = android.os.SystemClock.elapsedRealtime()
@@ -231,8 +244,6 @@ class DashActivity : Activity() {
         }
         ovTime = label(Gravity.START)
         ovSpeed = label(Gravity.END)
-        zoomBtn = zoomButton()
-        inner.addView(zoomBtn, FrameLayout.LayoutParams(dp(170), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
         frame.addView(inner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         root.addView(frame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.5f))
@@ -241,6 +252,26 @@ class DashActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
+        // Négy minőségi gomb egymás mellett, alattuk a nagy éjszakai gomb.
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val names = listOf("Takarékos\n~12 Mbit", "Normál\n~16 Mbit", "Szép\n4K 40", "Ultra\n4K 55")
+        names.forEachIndexed { i, n ->
+            val b = Button(this).apply {
+                text = n
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setOnClickListener { Dash.service?.setPreset(i); updateModeButtons() }
+            }
+            presetBtns += b
+            row.addView(b, LinearLayout.LayoutParams(0, dp(58), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        col.addView(row)
+        nightBtn = nightButton()
+        col.addView(nightBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)).apply {
+            setMargins(dp(2), dp(8), dp(2), dp(8))
+        })
         status = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.WHITE)
@@ -282,9 +313,9 @@ class DashActivity : Activity() {
         }
         hud.addView(hudText, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        // A sötét képernyőn is ott a zoom gomb (fent középen); máshol érintve visszajön a kép.
-        hudZoomBtn = zoomButton()
-        hud.addView(hudZoomBtn, FrameLayout.LayoutParams(dp(220), dp(72), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
+        // A sötét képernyőn is ott az éjszakai gomb (fent középen); máshol érintve visszajön a kép.
+        hudNightBtn = nightButton()
+        hud.addView(hudNightBtn, FrameLayout.LayoutParams(dp(260), dp(72), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
         hud.setOnClickListener {
             lastTouchMs = android.os.SystemClock.elapsedRealtime()
             setHud(false)
@@ -311,6 +342,8 @@ class DashActivity : Activity() {
         val get: () -> Int, val set: (Int) -> Unit, val restart: Boolean = false,
     )
 
+    private val settingLabels = mutableListOf<() -> Unit>()
+
     private fun buildSettings() {
         val opts = listOf(
             Opt("Szegmens", listOf(1, 2, 3), { "$it perc" }, { prefs.segmentMin }, { prefs.segmentMin = it }, true),
@@ -330,19 +363,30 @@ class DashActivity : Activity() {
             }),
             Opt("Sötét képernyő felvétel közben", listOf(1, 0), { if (it == 1) "igen (15 mp után)" else "nem" }, { prefs.dimHud }, { prefs.dimHud = it }),
             Opt("Melegedésnél 1080p-re vált", listOf(1, 0), { if (it == 1) "igen" else "nem" }, { prefs.thermal }, { prefs.thermal = it }),
-            Opt("Bitráta", listOf(0, 16, 20, 24, 30, 40, 50, 60), { if (it == 0) "auto" else "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
+            Opt("Bitráta", listOf(0, 12, 15, 16, 20, 24, 30, 40, 50, 55, 60), { if (it == 0) "auto" else "$it Mbps" }, { prefs.bitrateMbps }, { prefs.bitrateMbps = it }, true),
             Opt("Villogásmentes záridő (LED)", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.antiFlicker }, { prefs.antiFlicker = it }),
             Opt("Záridő (1/100 = villogásmentes)", listOf(50, 100, 200, 500), { "1/$it s" }, { prefs.shutterDen }, { prefs.shutterDen = it }),
             Opt("Leghosszabb záridő sötétben", listOf(30, 50, 100), { "1/$it s" }, { prefs.maxShutterDen }, { prefs.maxShutterDen = it }),
-            Opt("Zoom gomb nagyítása", listOf(15, 20, 25, 30, 40), { "${it / 10.0}×" }, { prefs.zoomTenths }, {
-                prefs.zoomTenths = it
-                val s = Dash.service
-                if (s != null && s.zoomed) { s.toggleZoom(); s.toggleZoom() }
-            }),
             Opt("Legnagyobb ISO", listOf(0, 800, 1200, 1600, 2500, 3200), { if (it == 0) "auto" else "$it" }, { prefs.maxIso }, { prefs.maxIso = it }),
-            Opt("Éjszakai fényerő", listOf(70, 85, 100, 110), { "$it" }, { prefs.nightTarget }, { prefs.nightTarget = it }),
+            Opt("Éjszakai fényerő (automatikus sötétítés)", listOf(40, 50, 60, 70, 85, 100, 110), { "$it" }, { prefs.nightTarget }, { prefs.nightTarget = it }),
             Opt("Csúcsfény-védelem", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.highlight }, { prefs.highlight = it }),
-            Opt("Fényerő-korrekció", listOf(-10, -5, 0, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, { prefs.evTenths = it }),
+            Opt("Fényerő-korrekció (mindig)", listOf(-20, -15, -12, -10, -7, -5, -3, 0, 3, 5, 10), { String.format("%+.1f EV", it / 10.0) }, { prefs.evTenths }, {
+                prefs.evTenths = it
+                Dash.service?.refreshCamera()
+            }),
+            Opt("Éjszakai mód: fényerő", listOf(-5, -7, -10, -12, -15, -20), { String.format("%+.1f EV", it / 10.0) }, { prefs.nightEvTenths }, {
+                prefs.nightEvTenths = it
+                Dash.service?.refreshCamera()
+            }),
+            Opt("Éjszakai mód: tónusgörbe (rendszám ne égjen ki)", listOf(0, 1, 2), { listOf("ki", "enyhe", "erős")[it] }, { prefs.nightTone }, {
+                prefs.nightTone = it
+                Dash.service?.refreshCamera()
+            }),
+            Opt("Éjszakai mód: színek rögzítése szembejövő fénynél", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.nightAwb }, {
+                prefs.nightAwb = it
+                Dash.service?.refreshCamera()
+            }),
+            Opt("Szembefény-kompenzáció (nappal, erős napnál)", listOf(1, 0), { if (it == 1) "be" else "ki" }, { prefs.backlight }, { prefs.backlight = it }),
             Opt("Kép elforgatása 180°", listOf(0, 1), { if (it == 1) "igen" else "nem" }, { prefs.flip }, {
                 prefs.flip = it
                 applyOrientation()
@@ -353,6 +397,7 @@ class DashActivity : Activity() {
             val b = Button(this).apply { isAllCaps = false; textSize = 13f }
             fun label() { b.text = "${o.label}: ${o.fmt(o.get())}" }
             label()
+            settingLabels += { label() }
             b.setOnClickListener {
                 val i = o.values.indexOf(o.get())
                 o.set(o.values[(i + 1) % o.values.size])
@@ -403,7 +448,8 @@ class DashActivity : Activity() {
         }
         val idle = android.os.SystemClock.elapsedRealtime() - lastTouchMs > 15_000
         setHud(rec && idle && prefs.dimHud == 1)
-        updateZoomButtons()
+        updateModeButtons()
+        if (settingsBox.visibility == View.VISIBLE) settingLabels.forEach { it() }
         val battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val overlay = Settings.canDrawOverlays(this)
         status.text = buildString {

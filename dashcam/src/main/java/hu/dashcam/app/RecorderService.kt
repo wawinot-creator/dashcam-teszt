@@ -30,6 +30,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.min
 
 /** Közös pont, amin keresztül a képernyő eléri a futó szolgáltatást. */
 object Dash {
@@ -164,6 +165,7 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
             contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver)
         } catch (_: Throwable) {}
 
+        main.post(nightCheck)
         powerOn = isPlugged()
         powerWant = powerOn
         refreshUsage()
@@ -322,13 +324,77 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
 
     /** A tényleges bitráta (Mbps): „auto” esetén a felbontáshoz igazítva. */
     fun bitrate(): Int {
-        val b = prefs.bitrateMbps
-        if (b > 0) return b
         val w = cfg?.videoSize?.width ?: 1920
-        return when {
+        val b = prefs.bitrateMbps.takeIf { it > 0 } ?: when {
             w >= 3000 -> 40
             w > 1920 -> 24
             else -> 20
+        }
+        // Melegedés miatt 1080p-n a 4K-s bitráta fölösleges (csak a helyet és a hőt növelné).
+        return if (thermalLow && w <= 1920) min(b, 20) else b
+    }
+
+    // ------------------------------------------------------------ minőségi fokozatok
+
+    class Preset(val name: String, val res: Int, val mbps: Int, val desc: String)
+
+    /**
+     * A négy gomb. A bitráta a beállított érték; a telefon kódolója Full HD-n ennél kb. 20%-kal
+     * kevesebbet ír (pl. 20 → kb. 16 Mbit/s, ez a mostani, bevált „Normál”).
+     */
+    val presets = listOf(
+        Preset("Takarékos", 1, 15, "Full HD, ~12 Mbit/s"),
+        Preset("Normál", 1, 20, "Full HD, ~16 Mbit/s"),
+        Preset("Szép", 0, 40, "4K, ~40 Mbit/s"),
+        Preset("Ultra", 0, 55, "4K, ~55 Mbit/s"),
+    )
+
+    /** Melyik fokozat az aktív (-1 = egyéni beállítás a Beállításokban). */
+    fun activePreset(): Int {
+        val br = prefs.bitrateMbps.takeIf { it > 0 } ?: if (prefs.res == 1) 20 else 40
+        return presets.indexOfFirst { it.res == prefs.res && it.mbps == br }
+    }
+
+    /** Fokozat választása; a felvétel kb. 1–2 mp kieséssel az új beállítással folytatódik. */
+    fun setPreset(i: Int) {
+        val p = presets.getOrNull(i) ?: return
+        if (i == activePreset()) return
+        val resChanged = prefs.res != p.res
+        prefs.res = p.res
+        prefs.bitrateMbps = p.mbps
+        if (resChanged) reconfigureCamera() else restartRecording()
+    }
+
+    // ------------------------------------------------------------ éjszakai mód
+
+    val nightOn get() = prefs.nightMode == 1
+
+    /** Éjszakai mód be/ki (a felvétel kiesés nélkül folytatódik). Bekapcsolva a következő reggel 8-kor kikapcsol. */
+    fun setNight(on: Boolean) {
+        prefs.nightMode = if (on) 1 else 0
+        if (on) {
+            val c = java.util.Calendar.getInstance()
+            val now = c.timeInMillis
+            c.set(java.util.Calendar.HOUR_OF_DAY, 8)
+            c.set(java.util.Calendar.MINUTE, 0)
+            c.set(java.util.Calendar.SECOND, 0)
+            c.set(java.util.Calendar.MILLISECOND, 0)
+            if (c.timeInMillis <= now) c.add(java.util.Calendar.DAY_OF_MONTH, 1)
+            prefs.nightOffAt = c.timeInMillis
+        }
+        refreshCamera()
+    }
+
+    /** Éjszakai beállítás változott a Beállításokban. */
+    fun refreshCamera() {
+        val c = cam ?: return
+        camHandler.post { c.refresh() }
+    }
+
+    private val nightCheck = object : Runnable {
+        override fun run() {
+            if (prefs.nightMode == 1 && System.currentTimeMillis() >= prefs.nightOffAt) setNight(false)
+            main.postDelayed(this, 60_000L)
         }
     }
 
@@ -555,6 +621,23 @@ class RecorderService : Service(), Encoder.Listener, CameraCtl.Callback {
             appendLine("Kamera ${c.id}${if (c.back == 1) " (ultraszéles)" else ""}: ${c.videoSize.width}x${c.videoSize.height}, 30 fps, ${c.codecName}, ${bitrate()} Mbps" +
                 (if (c.ois) ", optikai stabilizálás" else "") + (if (thermalLow) " – MELEGEDÉS MIATT CSÖKKENTVE" else ""))
         }
+        val ap = activePreset()
+        append("Fokozat: ${presets.getOrNull(ap)?.let { "${it.name} (${it.desc})" } ?: "egyéni"}")
+        if (nightOn) {
+            val off = SimpleDateFormat("HH:mm", Locale.US).format(Date(prefs.nightOffAt))
+            val c = cfg
+            val tone = when {
+                prefs.nightTone == 0 -> "ki"
+                c != null && !c.toneCurve -> "a kamera nem támogatja"
+                prefs.nightTone == 2 -> "erős"
+                else -> "enyhe"
+            }
+            append(String.format(Locale.US, " | ÉJSZAKAI MÓD (%+.1f EV, tónusgörbe: %s, kikapcsol: %s)",
+                prefs.nightEvTenths / 10.0, tone, off))
+            if (cam?.awbHeld == true) append(" – színek rögzítve")
+        }
+        if (cam?.backlightActive == true) append(" | SZEMBEFÉNY-KOMPENZÁCIÓ")
+        appendLine()
         if (encoder != null) {
             val sec = (SystemClock.elapsedRealtime() - recStartMs) / 1000
             appendLine("Felvétel ideje: ${sec / 60} perc ${sec % 60} mp, szegmensek: $segCount")

@@ -36,6 +36,9 @@ class CamConfig(
     /** Digitális zoom: legnagyobb arány, és a teljes képterület (régi Androidhoz). */
     val zoomMax: Float,
     val activeArray: android.graphics.Rect?,
+    /** Saját tónusgörbe megadható (TONEMAP_MODE_CONTRAST_CURVE), és legfeljebb hány ponttal. */
+    val toneCurve: Boolean = false,
+    val toneMaxPts: Int = 0,
 ) {
     val codecName get() = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
 
@@ -115,6 +118,9 @@ class CamConfig(
                 activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
                 nrHq = (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0))
                     .contains(CameraCharacteristics.NOISE_REDUCTION_MODE_HIGH_QUALITY),
+                toneCurve = (ch.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: IntArray(0))
+                    .contains(CameraCharacteristics.TONEMAP_MODE_CONTRAST_CURVE),
+                toneMaxPts = ch.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0,
             )
         }
     }
