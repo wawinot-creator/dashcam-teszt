@@ -38,3 +38,10 @@ Ez az ág NEM indít buildet (csak a `main` épít).
 - Rendszámok többsége olvasható (SZD-250, IKX-420, PJY-686); kiég: közeli fehér autó tábláján, saját fényszóróban
 - Szembejövő fényszóró: nagy csillag/köd – szélvédő (ablaktörlő-ívek, belső film), nem beállítás
 - Javaslat: tónusgörbe kapcsoló a beállításokban (ki / enyhe / erős), hogy egy úton össze lehessen hasonlítani
+
+## Videó: dashcam_20261230_214130 (1,8 mp, szembejövő autó)
+- A szembejövő fényszóró miatt az egész kép sötétebb lesz, majd visszavilágosodik, és közben a színek is elcsúsznak
+  (kékes ↔ narancs). Ok: a csúcsfény-védelem a fényszóró foltjára reagál + az automatikus fehéregyensúly a kék LED-re
+- Javaslat: nagy, egyedi fényforrás (fényszóró) ne sötétítse az egész képet (rendszám-védelem csak kis foltokra, lassú
+  változás); éjjel a fehéregyensúly rögzítése (AWB lock) vagy lassítása
+- Parkoló autók táblái 47 km/h-nál oldalt elmosódnak (1/100 s) – ez várható
