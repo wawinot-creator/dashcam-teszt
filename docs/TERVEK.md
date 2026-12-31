@@ -45,3 +45,8 @@ Ez az ág NEM indít buildet (csak a `main` épít).
 - Javaslat: nagy, egyedi fényforrás (fényszóró) ne sötétítse az egész képet (rendszám-védelem csak kis foltokra, lassú
   változás); éjjel a fehéregyensúly rögzítése (AWB lock) vagy lassítása
 - Parkoló autók táblái 47 km/h-nál oldalt elmosódnak (1/100 s) – ez várható
+
+## 7 vágott esti klip (2026-12-30 18:49–19:45, Full HD)
+- A Galéria vágása újrakódolta őket ~11 Mbit/s-ra (mind pontosan ennyi) – mégis jól néznek ki → a "Közepes" Full HD ~12 Mbit/s reális
+- Közeli tábla éles, olvasható (AO·MG-491, IKX-420); kiégés csak közeli fehér autó alsó részén (lökhárító) a saját fényszórótól
+- Pulzálás nem látszik; a kép egyensúlya jó (út látszik, ég sötét). Fényes lámpák körül csillag = szélvédő
